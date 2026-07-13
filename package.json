@@ -1,0 +1,17 @@
+{
+  "name": "night-self-study",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "2D asymmetric school stealth chase game prototype",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage"
+  },
+  "dependencies": {
+    "socket.io": "^4.8.1",
+    "socket.io-client": "^4.8.1"
+  }
+}
