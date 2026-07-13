@@ -1,546 +1,1115 @@
-import { getThreatVisuals } from '/shared/threat.js';
 import {
-  defaultLoadoutForRole,
-  getCatalogForRole,
-} from '/shared/loadouts.js';
-import { GameAudio } from './audio.js';
-import { GameRenderer } from './renderer.js';
+  MAX_EQUIPPED_SPELLS,
+  ROBE_CATALOG,
+  validateSpell,
+} from '../shared/spell-system.js';
+import {
+  MAX_STORED_SPELLS,
+  deleteStoredSpell,
+  loadStoredSpells,
+  pruneStoredSpellCookies,
+  saveStoredSpell,
+} from './spell-storage.js';
+import { createDuelRenderer } from './renderer.js';
 
-const $ = (selector) => document.querySelector(selector);
-const screens = [...document.querySelectorAll('[data-screen]')];
-const canvas = $('#game-canvas');
-const renderer = new GameRenderer(canvas);
-const audio = new GameAudio();
-const socket = window.io({ transports: ['websocket', 'polling'] });
+const PLAYER_NAME_KEY = 'typing-duel-player-name';
+const EQUIPPED_SPELLS_KEY = 'typing-duel-equipped-spells';
+const REDUCED_MOTION_KEY = 'typing-duel-reduced-motion';
+const ARENA_WIDTH = 1280;
+const ARENA_HEIGHT = 720;
 
-const state = {
-  room: null,
-  snapshot: null,
-  screen: 'landing',
-  reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  keys: new Set(),
-  facing: null,
-  pointerAiming: false,
-  lastThreatSequence: -1,
-  renderingPreparation: false,
-};
+const ELEMENT_LABELS = Object.freeze({
+  fire: '화염',
+  water: '물',
+  wind: '바람',
+  earth: '대지',
+  lightning: '번개',
+});
 
-function showScreen(name) {
-  const changed = state.screen !== name;
-  state.screen = name;
-  for (const screen of screens) screen.hidden = screen.dataset.screen !== name;
-  if (name === 'game') renderer.resize();
-  if (changed) {
+const ELEMENT_COLORS = Object.freeze({
+  fire: '#ff694f',
+  water: '#55b9ff',
+  wind: '#72efc4',
+  earth: '#d1a36b',
+  lightning: '#ffe66d',
+});
+
+const GRADE_LABELS = Object.freeze({
+  minor: '초급',
+  standard: '중급',
+  advanced: '상급',
+  grand: '최상급',
+  mythic: '신화',
+});
+
+const graphemeSegmenter = typeof Intl?.Segmenter === 'function'
+  ? new Intl.Segmenter('ko', { granularity: 'grapheme' })
+  : null;
+
+function normalizeText(value) {
+  return String(value ?? '').normalize('NFC').replace(/\r\n?/g, '\n');
+}
+
+function segmentGraphemes(value) {
+  const normalized = normalizeText(value);
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(normalized), ({ segment }) => segment);
+  }
+  return Array.from(normalized);
+}
+
+function clamp(value, minimum, maximum) {
+  return Math.max(minimum, Math.min(maximum, Number(value) || 0));
+}
+
+export function buildTypingCommit(typing, text) {
+  const normalized = normalizeText(text);
+  if (!typing || typeof typing.id !== 'string' || !typing.id
+    || segmentGraphemes(normalized).length !== 1) {
+    return null;
+  }
+  const currentSequence = Number.isSafeInteger(typing.seq) ? typing.seq : 0;
+  return {
+    typingId: typing.id,
+    seq: currentSequence + 1,
+    text: normalized,
+  };
+}
+
+export function splitTypingView(typing) {
+  const target = segmentGraphemes(typing?.target);
+  const progress = clamp(Math.floor(typing?.progress ?? 0), 0, target.length);
+  return {
+    typed: target.slice(0, progress).join(''),
+    current: target[progress] ?? '',
+    remaining: target.slice(progress + 1).join(''),
+    completed: progress >= target.length && target.length > 0,
+  };
+}
+
+export function countdownSeconds(room, now = Date.now()) {
+  const end = Number(room?.countdownEndsAt);
+  if (!Number.isFinite(end)) return 0;
+  return Math.max(0, Math.ceil((end - Number(now)) / 1000));
+}
+
+export function isSameTypingSession(typing, capturedTypingId) {
+  return Boolean(
+    typing
+    && typeof capturedTypingId === 'string'
+    && capturedTypingId
+    && typing.id === capturedTypingId,
+  );
+}
+
+export function createImeCommitter(commit) {
+  if (typeof commit !== 'function') throw new TypeError('commit callback is required');
+  let composing = false;
+  let suppressNextInput = null;
+
+  function flush(value) {
+    const text = normalizeText(value);
+    if (!text) return false;
+    commit(text);
+    return true;
+  }
+
+  return Object.freeze({
+    compositionStart() {
+      composing = true;
+      suppressNextInput = null;
+    },
+    compositionEnd(value) {
+      composing = false;
+      const text = normalizeText(value);
+      const committed = flush(text);
+      suppressNextInput = committed ? text : null;
+      return committed;
+    },
+    input(value, { isComposing = false } = {}) {
+      const text = normalizeText(value);
+      if (composing || isComposing) return false;
+      if (suppressNextInput !== null && text === suppressNextInput) {
+        suppressNextInput = null;
+        return false;
+      }
+      suppressNextInput = null;
+      return flush(text);
+    },
+    reset() {
+      composing = false;
+      suppressNextInput = null;
+    },
+  });
+}
+
+function storageGet(storage, key) {
+  try {
+    return storage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(storage, key, value) {
+  try {
+    storage?.setItem(key, value);
+  } catch {
+    // Private browsing and storage policy failures must not block the duel.
+  }
+}
+
+function formatTime(seconds) {
+  const value = Math.max(0, Math.ceil(Number(seconds) || 0));
+  const minutes = Math.floor(value / 60);
+  return `${String(minutes).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`;
+}
+
+function gradeLabel(grade) {
+  return GRADE_LABELS[grade] ?? grade ?? '-';
+}
+
+function elementLabel(element) {
+  return ELEMENT_LABELS[element] ?? element ?? '-';
+}
+
+function createTextElement(documentRef, tagName, text, className = '') {
+  const element = documentRef.createElement(tagName);
+  if (className) element.className = className;
+  element.textContent = String(text ?? '');
+  return element;
+}
+
+export function bootTypingDuel(documentRef = document, windowRef = window) {
+  const $ = (selector) => documentRef.querySelector(selector);
+  const canvas = $('#game-canvas');
+  if (!canvas || typeof windowRef.io !== 'function') return null;
+
+  const screens = [...documentRef.querySelectorAll('[data-screen]')];
+  const motionPreference = windowRef.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const storedMotion = storageGet(windowRef.localStorage, REDUCED_MOTION_KEY);
+  const initialReducedMotion = storedMotion === null
+    ? Boolean(motionPreference?.matches)
+    : storedMotion === 'true';
+  const renderer = createDuelRenderer(canvas, { reducedMotion: initialReducedMotion });
+  const socket = windowRef.io({ transports: ['websocket', 'polling'] });
+
+  const state = {
+    room: null,
+    snapshot: null,
+    screen: 'landing',
+    savedSpells: [],
+    equippedSpellIds: [],
+    activeTyping: null,
+    typingCommitChain: Promise.resolve(),
+    keys: new Set(),
+    reducedMotion: initialReducedMotion,
+    countdownTimer: null,
+    lastResetKey: null,
+    lastTypingViewKey: null,
+    spellSlotSignature: '',
+    roomEpoch: 0,
+    activeSessionId: null,
+  };
+  let imeCommitter = null;
+
+  function showScreen(name) {
+    const changed = state.screen !== name;
+    state.screen = name;
+    for (const screen of screens) screen.hidden = screen.dataset.screen !== name;
+    if (name === 'game') renderer.resize();
+    if (!changed) return;
     const screen = screens.find((candidate) => candidate.dataset.screen === name);
     const focusTarget = name === 'game'
       ? canvas
       : screen?.querySelector('h1, h2, button, input');
-    if (focusTarget) {
-      if (!focusTarget.hasAttribute('tabindex') && /^H[12]$/.test(focusTarget.tagName)) {
-        focusTarget.setAttribute('tabindex', '-1');
-      }
-      window.requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }));
+    if (!focusTarget) return;
+    if (!focusTarget.hasAttribute('tabindex') && /^H[12]$/.test(focusTarget.tagName)) {
+      focusTarget.setAttribute('tabindex', '-1');
     }
+    windowRef.requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }));
   }
-}
 
-function getIdentity() {
-  const name = $('#player-name').value.trim() || '이름 없는 학생';
-  const rolePreference = $('#role-preference').value;
-  localStorage.setItem('night-study-name', name);
-  return { name, rolePreference };
-}
+  function setConnectionStatus(message, isError = false) {
+    const target = $('#connection-status');
+    if (!target) return;
+    target.textContent = message;
+    target.style.color = isError ? 'var(--danger)' : '';
+  }
 
-function emitAck(event, payload = {}) {
-  return new Promise((resolve) => {
-    const timeout = window.setTimeout(
-      () => resolve({ ok: false, error: '서버 응답이 늦어지고 있습니다.' }),
-      5000,
-    );
-    socket.emit(event, payload, (response) => {
-      window.clearTimeout(timeout);
-      resolve(response ?? { ok: false, error: '잘못된 서버 응답입니다.' });
+  function showToast(message) {
+    if (!message) return;
+    const region = $('#toast-region');
+    if (!region) return;
+    const toast = createTextElement(documentRef, 'div', message, 'toast');
+    region.append(toast);
+    windowRef.setTimeout(() => toast.remove(), state.reducedMotion ? 1600 : 2800);
+  }
+
+  function emitAck(event, payload = {}) {
+    if (!socket.connected) {
+      return Promise.resolve({ ok: false, error: '서버에 연결된 뒤 다시 시도해 주세요.' });
+    }
+    const requestEpoch = state.roomEpoch;
+    return new Promise((resolve) => {
+      let settled = false;
+      const timeout = windowRef.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok: false, error: '서버 응답이 늦어지고 있습니다.' });
+      }, 5000);
+      socket.emit(event, payload, (response) => {
+        if (settled) return;
+        settled = true;
+        windowRef.clearTimeout(timeout);
+        if (requestEpoch !== state.roomEpoch) {
+          resolve({ ok: false, stale: true, error: '' });
+          return;
+        }
+        resolve(response ?? { ok: false, error: '잘못된 서버 응답입니다.' });
+      });
     });
-  });
-}
-
-function setStatus(message, isError = false) {
-  const status = $('#connection-status');
-  status.textContent = message;
-  status.style.color = isError ? '#d75b52' : '';
-}
-
-function showToast(message) {
-  if (!message) return;
-  const toast = document.createElement('div');
-  toast.className = 'toast';
-  toast.textContent = message;
-  $('#toast-region').append(toast);
-  window.setTimeout(() => toast.remove(), 2800);
-}
-
-function roleText(player) {
-  const preference = player.role ?? player.rolePreference;
-  if (preference === 'teacher') return '선생님';
-  if (preference === 'student') return '학생';
-  return '무작위';
-}
-
-function appendOption(select, entry, selectedId) {
-  const option = document.createElement('option');
-  option.value = entry.id;
-  option.textContent = entry.name;
-  option.selected = entry.id === selectedId;
-  select.append(option);
-}
-
-function renderPreparation(player) {
-  if (!player) return;
-  const role = player.role === 'teacher' ? 'teacher' : 'student';
-  const catalog = getCatalogForRole(role);
-  if (!catalog) return;
-  state.renderingPreparation = true;
-
-  $('#preparation-role').value = role;
-  const characterSelect = $('#preparation-character');
-  characterSelect.replaceChildren();
-  for (const character of catalog.characters) {
-    appendOption(characterSelect, character, player.characterId);
   }
 
-  const itemSelect = $('#preparation-item');
-  itemSelect.replaceChildren();
-  if (catalog.items.length === 0) {
-    const option = document.createElement('option');
-    option.value = '';
-    option.textContent = '장착 아이템 없음';
-    itemSelect.append(option);
-    itemSelect.disabled = true;
-  } else {
-    itemSelect.disabled = false;
-    for (const item of catalog.items) appendOption(itemSelect, item, player.itemId);
+  function getIdentity() {
+    const input = $('#player-name');
+    const name = input?.value.trim() || '이름 없는 마도사';
+    storageSet(windowRef.localStorage, PLAYER_NAME_KEY, name);
+    return { name };
   }
 
-  const selectedPerks = new Set(player.perkIds ?? []);
-  const perkOptions = $('#perk-options');
-  perkOptions.replaceChildren();
-  for (const perk of catalog.perks) {
-    const label = document.createElement('label');
-    label.className = 'perk-option';
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.name = 'perkIds';
-    input.value = perk.id;
-    input.checked = selectedPerks.has(perk.id);
-    const copy = document.createElement('span');
-    const name = document.createElement('strong');
-    name.textContent = perk.name;
-    const description = document.createElement('small');
-    description.textContent = perk.description;
-    copy.append(name, description);
-    label.append(input, copy);
-    perkOptions.append(label);
+  function equippedSpells() {
+    const byId = new Map(state.savedSpells.map((spell) => [spell.id, spell]));
+    return state.equippedSpellIds.map((id) => byId.get(id)).filter(Boolean);
   }
 
-  const character = catalog.characters.find(({ id }) => id === player.characterId)
-    ?? catalog.characters[0];
-  const item = catalog.items.find(({ id }) => id === player.itemId);
-  $('#selection-description').textContent = [
-    character ? `${character.ability} — ${character.description}` : '',
-    item?.description ?? '',
-  ].filter(Boolean).join(' · ');
-  $('#perk-count').textContent = `${selectedPerks.size} / ${catalog.maxPerks}`;
-  const readyState = $('#ready-state');
-  readyState.dataset.ready = String(Boolean(player.ready));
-  readyState.textContent = player.ready ? '준비 완료' : '준비 전';
-  $('#ready-toggle').textContent = player.ready ? '준비 취소' : '준비 완료';
-  state.renderingPreparation = false;
-}
-
-function currentPreparation() {
-  const role = $('#preparation-role').value;
-  return {
-    role,
-    characterId: $('#preparation-character').value,
-    itemId: role === 'teacher' ? null : $('#preparation-item').value,
-    perkIds: [...document.querySelectorAll('#perk-options input:checked')]
-      .map(({ value }) => value),
-  };
-}
-
-function renderCountdown(room = state.room) {
-  const status = $('#countdown-status');
-  if (!room || room.phase !== 'countdown' || !room.countdownEndsAt) {
-    status.textContent = '모두 준비하면 자동으로 시작합니다.';
-    return;
+  function persistEquippedSpells() {
+    storageSet(
+      windowRef.localStorage,
+      EQUIPPED_SPELLS_KEY,
+      JSON.stringify(state.equippedSpellIds),
+    );
   }
-  const seconds = Math.max(0, Math.ceil((room.countdownEndsAt - Date.now()) / 1000));
-  status.textContent = `${seconds || 1}초 후 야간 활동을 시작합니다. 선택을 바꾸면 취소됩니다.`;
-}
 
-function renderLobby(room) {
-  if (!room) return;
-  state.room = room;
-  $('#lobby-room-code').textContent = room.code;
-  $('#player-count').textContent = `${room.players.length} / 5`;
-  const list = $('#player-list');
-  list.replaceChildren();
-  for (const player of room.players) {
-    const item = document.createElement('li');
-    const avatar = document.createElement('span');
-    avatar.className = 'player-avatar';
-    avatar.textContent = (player.name || '?').slice(0, 1);
-    const meta = document.createElement('div');
-    meta.className = 'player-meta';
-    const name = document.createElement('strong');
-    name.textContent = player.name;
-    const note = document.createElement('span');
-    const presence = player.isBot
-      ? '봇 플레이어'
-      : player.connected === false
-        ? '연결 끊김'
-        : player.ready
-          ? '준비 완료'
-          : '선택 중';
-    note.textContent = `${player.id === room.hostId ? '방장 · ' : ''}${presence}`;
-    meta.append(name, note);
-    const role = document.createElement('span');
-    role.className = 'role-chip';
-    role.textContent = roleText(player);
-    item.append(avatar, meta, role);
-    list.append(item);
-  }
-  renderPreparation(room.players.find(({ id }) => id === socket.id));
-  renderCountdown(room);
-  showScreen('lobby');
-}
-
-async function createRoom() {
-  await audio.unlock();
-  const result = await emitAck('create-room', getIdentity());
-  if (!result.ok) {
-    setStatus(result.error, true);
-    return;
-  }
-  renderLobby(result.room);
-  audio.playUiTone();
-}
-
-async function savePreparation(selection = currentPreparation()) {
-  const result = await emitAck('update-preparation', selection);
-  if (!result.ok) {
-    showToast(result.error);
-    if (state.room) renderLobby(state.room);
-    return false;
-  }
-  renderLobby(result.room);
-  return true;
-}
-
-async function joinRoom() {
-  await audio.unlock();
-  const code = $('#room-code').value.trim().toUpperCase();
-  if (code.length !== 6) {
-    setStatus('초대 코드 6자리를 입력해 주세요.', true);
-    return;
-  }
-  const result = await emitAck('join-room', { ...getIdentity(), code });
-  if (!result.ok) {
-    setStatus(result.error, true);
-    return;
-  }
-  renderLobby(result.room);
-  audio.playUiTone();
-}
-
-function formatTime(seconds = 0) {
-  const safe = Math.max(0, Math.ceil(seconds));
-  const minutes = Math.floor(safe / 60);
-  return `${String(minutes).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
-}
-
-function renderSurvivors(students = []) {
-  const panel = $('#survivor-panel');
-  panel.replaceChildren();
-  for (const student of students) {
-    const chip = document.createElement('div');
-    chip.className = 'survivor-chip';
-    chip.dataset.status = student.status;
-    chip.dataset.health = student.healthState ?? '';
-    const dot = document.createElement('span');
-    dot.textContent = student.status === 'active' ? '●' : student.status === 'chair' ? '!' : '×';
-    const label = document.createElement('span');
-    let activityText = {
-      active: '활동 중', chair: '생각하는 의자', eliminated: '퇴장', escaped: '탈출',
-    }[student.status] ?? student.status;
-    if (student.status === 'chair' && Number.isFinite(student.chairTimeRemaining)) {
-      activityText = `생각하는 의자 ${Math.ceil(student.chairTimeRemaining)}초`;
+  function loadSpellLibrary() {
+    pruneStoredSpellCookies(documentRef);
+    const validSpells = [];
+    for (const rawSpell of loadStoredSpells(documentRef)) {
+      const validation = validateSpell(rawSpell);
+      if (validation.ok && !validSpells.some(({ id }) => id === validation.value.id)) {
+        validSpells.push(validation.value);
+      }
     }
-    const healthText = student.status === 'active'
-      ? { healthy: '정상', injured: '부상', downed: '쓰러짐' }[student.healthState]
-      : null;
-    const statusText = healthText ?? activityText;
-    label.textContent = `${student.name} · ${statusText}`;
-    chip.append(dot, label);
-    panel.append(chip);
-  }
-}
+    state.savedSpells = validSpells.slice(0, MAX_STORED_SPELLS);
 
-function renderSnapshot(snapshot) {
-  if (!state.room || state.screen === 'landing') return;
-  if (!snapshot.map && state.snapshot?.map) {
-    snapshot = { ...snapshot, map: state.snapshot.map };
-  }
-  state.snapshot = snapshot;
-  $('#game-timer').textContent = formatTime(snapshot.timeRemaining);
-  const completed = snapshot.missions?.filter(({ completed: done }) => done).length ?? 0;
-  const required = snapshot.requiredMissionCount ?? 4;
-  $('#mission-count').textContent = `${Math.min(completed, required)} / ${required}`;
-  $('#mission-progress').style.width = `${required ? Math.min(1, completed / required) * 100 : 0}%`;
-  $('#role-label').textContent = snapshot.self?.role === 'teacher' ? '당직 선생님' : '학생';
-  $('#player-label').textContent = snapshot.self?.name ?? '';
-  const healthText = snapshot.self?.status === 'chair'
-    ? `생각하는 의자`
-    : snapshot.self?.status === 'eliminated'
-      ? '퇴장'
-      : snapshot.self?.status === 'escaped'
-        ? '탈출'
-        : snapshot.self?.role === 'teacher'
-          ? '활동 중'
-          : { healthy: '정상', injured: '부상', downed: '쓰러짐' }[snapshot.self?.healthState]
-            ?? '상태 불명';
-  $('#health-label').textContent = healthText;
-  $('#stamina-value').textContent = `${Math.round((snapshot.self?.stamina ?? 0) * 100)}%`;
-  const itemPrompt = $('#item-prompt');
-  const itemCatalog = getCatalogForRole(snapshot.self?.role);
-  const item = itemCatalog?.items.find(({ id }) => id === snapshot.self?.loadout?.itemId);
-  itemPrompt.hidden = !item || snapshot.self?.status !== 'active';
-  if (item) {
-    const passive = item.id === 'indoor-slippers';
-    $('#item-label').textContent = passive ? `${item.name} · 패시브` : item.name;
-    $('#item-key').hidden = passive;
-    $('#item-charges').textContent = passive ? '항상 적용' : `${snapshot.self?.itemCharges ?? 0}회`;
-    const itemDuration = snapshot.self?.itemDuration ?? 0;
-    const progressbar = $('#item-progressbar');
-    const progress = itemDuration
-      ? Math.round(Math.min(1, (snapshot.self?.itemProgress ?? 0) / itemDuration) * 100)
-      : 0;
-    progressbar.hidden = passive || itemDuration === 0;
-    progressbar.setAttribute('aria-valuenow', String(progress));
-    $('#item-progress').style.width = `${progress}%`;
-  }
-  renderSurvivors(snapshot.students);
-
-  const prompt = $('#interaction-prompt');
-  const nearby = snapshot.self?.nearbyAction;
-  prompt.hidden = !nearby;
-  if (nearby) {
-    $('#interaction-label').textContent = nearby.label;
-    const progress = Math.round(Math.max(0, Math.min(1, nearby.progress ?? 0)) * 100);
-    $('#interaction-progress').style.width = `${progress}%`;
-    $('#interaction-progressbar').setAttribute('aria-valuenow', String(progress));
-  } else {
-    $('#interaction-progressbar').setAttribute('aria-valuenow', '0');
+    let storedIds = null;
+    try {
+      const parsed = JSON.parse(storageGet(windowRef.localStorage, EQUIPPED_SPELLS_KEY) ?? 'null');
+      if (Array.isArray(parsed)) storedIds = parsed;
+    } catch {
+      storedIds = null;
+    }
+    const validIds = new Set(state.savedSpells.map(({ id }) => id));
+    state.equippedSpellIds = (storedIds ?? state.savedSpells.map(({ id }) => id))
+      .filter((id, index, all) => (
+        typeof id === 'string' && validIds.has(id) && all.indexOf(id) === index
+      ))
+      .slice(0, MAX_EQUIPPED_SPELLS);
+    persistEquippedSpells();
   }
 
-  const detected = Boolean(snapshot.self?.detected);
-  $('#detected-alert').hidden = !detected;
-  document.title = detected ? '⚠ 발각됨 · 야간자율학습' : '야간자율학습';
-
-  if (snapshot.phase === 'finished') showResult(snapshot);
-}
-
-function pulseThreat(event) {
-  const sequence = Number(event?.sequence ?? -1);
-  if (sequence <= state.lastThreatSequence) return;
-  state.lastThreatSequence = sequence;
-  const intensity = Number(event?.visual?.intensity ?? 0);
-  if (intensity <= 0) return;
-  const visuals = getThreatVisuals(intensity, {
-    width: window.innerWidth,
-    height: window.innerHeight,
-    reducedMotion: state.reducedMotion,
-  });
-  const edge = $('#threat-edge');
-  edge.style.setProperty('--threat-width', `${visuals.edgeWidth}px`);
-  edge.style.setProperty('--threat-opacity', String(visuals.opacity));
-  edge.style.setProperty('--threat-duration', `${180 + intensity * 140}ms`);
-  edge.classList.remove('is-pulsing');
-  void edge.offsetWidth;
-  edge.classList.add('is-pulsing');
-  audio.playTeacherStep(event.audio?.intensity ?? intensity, event.gait);
-}
-
-function showResult(snapshot) {
-  const studentsWon = snapshot.winner === 'students';
-  $('#result-stamp').textContent = studentsWon ? '탈출 성공' : '생활지도 완료';
-  $('#result-title').textContent = studentsWon
-    ? '누군가 학교를 빠져나왔습니다.'
-    : '오늘 밤의 작전은 여기까지입니다.';
-  $('#result-summary').textContent = studentsWon
-    ? '발소리와 손전등을 피해 야간 활동을 무사히 마쳤습니다.'
-    : '당직 선생님이 모든 야간 활동을 막아냈습니다.';
-  const escaped = snapshot.students?.filter(({ status }) => status === 'escaped').length ?? 0;
-  const completed = snapshot.missions?.filter(({ completed: done }) => done).length ?? 0;
-  $('#result-stats').innerHTML = `
-    <div class="result-stat"><span>완료 미션</span><strong>${completed}</strong></div>
-    <div class="result-stat"><span>탈출 학생</span><strong>${escaped}</strong></div>
-    <div class="result-stat"><span>남은 시간</span><strong>${formatTime(snapshot.timeRemaining)}</strong></div>
-  `;
-  showScreen('result');
-}
-
-function currentInput() {
-  const up = state.keys.has('KeyW') || state.keys.has('ArrowUp');
-  const down = state.keys.has('KeyS') || state.keys.has('ArrowDown');
-  const left = state.keys.has('KeyA') || state.keys.has('ArrowLeft');
-  const right = state.keys.has('KeyD') || state.keys.has('ArrowRight');
-  const movementX = Number(right) - Number(left);
-  const movementY = Number(down) - Number(up);
-  if (!state.pointerAiming && (movementX !== 0 || movementY !== 0)) {
-    state.facing = Math.atan2(movementY, movementX);
+  function spellDraft() {
+    return {
+      id: $('#spell-edit-id')?.value || undefined,
+      name: $('#spell-name')?.value ?? '',
+      element: $('#spell-element')?.value ?? '',
+      incantation: $('#spell-incantation')?.value ?? '',
+    };
   }
-  return {
-    up,
-    down,
-    left,
-    right,
-    sprint: state.keys.has('ShiftLeft') || state.keys.has('ShiftRight'),
-    interact: state.keys.has('KeyE'),
-    attack: state.keys.has('Space'),
-    useItem: state.keys.has('KeyQ'),
-    facing: state.facing ?? 0,
-  };
-}
 
-function returnToMain() {
-  socket.emit('leave-room');
-  state.room = null;
-  state.snapshot = null;
-  state.keys.clear();
-  state.pointerAiming = false;
-  $('#connection-overlay').hidden = true;
-  showScreen('landing');
-}
+  function renderSpellPreview() {
+    const target = $('#spell-grade-preview');
+    if (!target) return null;
+    const validation = validateSpell(spellDraft());
+    if (!validation.ok) {
+      target.textContent = validation.errors[0]?.message
+        ?? '마법 이름·속성·영창문을 입력하면 등급을 계산합니다.';
+      target.dataset.valid = 'false';
+      return null;
+    }
+    const spell = validation.value;
+    target.dataset.valid = 'true';
+    target.textContent = `${gradeLabel(spell.grade)} · 마나 ${spell.manaCost} · 피해 ${spell.damage} · 연출 x${spell.visualScale}`;
+    return spell;
+  }
 
-$('#create-room-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  createRoom();
-});
-$('#join-room-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  joinRoom();
-});
-$('#solo-start').addEventListener('click', async () => {
-  await createRoom();
-  showToast('캐릭터와 퍽을 고른 뒤 준비 완료를 눌러 주세요.');
-});
-$('#preparation-role').addEventListener('change', async (event) => {
-  if (state.renderingPreparation) return;
-  const defaults = defaultLoadoutForRole(event.target.value);
-  renderPreparation({ ...defaults, ready: false });
-  await savePreparation(defaults);
-});
-$('#preparation-form').addEventListener('change', async (event) => {
-  if (state.renderingPreparation || event.target.id === 'preparation-role') return;
-  if (event.target.matches('#perk-options input')) {
-    const catalog = getCatalogForRole($('#preparation-role').value);
-    const selected = [...document.querySelectorAll('#perk-options input:checked')];
-    if (selected.length > catalog.maxPerks) {
-      event.target.checked = false;
-      showToast(`퍽은 최대 ${catalog.maxPerks}개까지 장착할 수 있습니다.`);
+  function resetSpellEditor() {
+    $('#spell-editor-form')?.reset();
+    const idInput = $('#spell-edit-id');
+    if (idInput) idInput.value = '';
+    const cancelButton = $('#cancel-spell-edit');
+    if (cancelButton) cancelButton.hidden = true;
+    renderSpellPreview();
+  }
+
+  function beginSpellEdit(spell) {
+    $('#spell-edit-id').value = spell.id;
+    $('#spell-name').value = spell.name;
+    $('#spell-element').value = spell.element;
+    $('#spell-incantation').value = spell.incantation;
+    $('#cancel-spell-edit').hidden = false;
+    renderSpellPreview();
+    $('#spell-name').focus();
+  }
+
+  async function syncPreparation() {
+    if (!state.room || state.room.phase === 'playing') return true;
+    const result = await emitAck('update-preparation', { spells: equippedSpells() });
+    if (!result.ok) {
+      showToast(result.error);
+      return false;
+    }
+    renderLobby(result.room);
+    return true;
+  }
+
+  function spellActionButton(label, action, spell, disabled = false) {
+    const button = createTextElement(documentRef, 'button', label);
+    button.type = 'button';
+    button.disabled = disabled;
+    button.addEventListener('click', async () => {
+      if (action === 'edit') {
+        beginSpellEdit(spell);
+        return;
+      }
+      if (action === 'delete') {
+        const confirmed = typeof windowRef.confirm !== 'function'
+          || windowRef.confirm(`"${spell.name}" 마법을 삭제할까요?`);
+        if (!confirmed) return;
+        deleteStoredSpell(spell.id, documentRef);
+        state.savedSpells = state.savedSpells.filter(({ id }) => id !== spell.id);
+        state.equippedSpellIds = state.equippedSpellIds.filter((id) => id !== spell.id);
+        persistEquippedSpells();
+        if ($('#spell-edit-id')?.value === spell.id) resetSpellEditor();
+        renderSavedSpells();
+        await syncPreparation();
+        return;
+      }
+
+      const equipped = state.equippedSpellIds.includes(spell.id);
+      if (equipped) {
+        state.equippedSpellIds = state.equippedSpellIds.filter((id) => id !== spell.id);
+      } else if (state.equippedSpellIds.length < MAX_EQUIPPED_SPELLS) {
+        state.equippedSpellIds.push(spell.id);
+      } else {
+        showToast(`마법은 최대 ${MAX_EQUIPPED_SPELLS}개까지 장착할 수 있습니다.`);
+        return;
+      }
+      persistEquippedSpells();
+      renderSavedSpells();
+      await syncPreparation();
+    });
+    return button;
+  }
+
+  function renderSavedSpells() {
+    const list = $('#saved-spell-list');
+    if (!list) return;
+    list.replaceChildren();
+    $('#equipped-spell-count').textContent = `${state.equippedSpellIds.length} / ${MAX_EQUIPPED_SPELLS}`;
+
+    if (state.savedSpells.length === 0) {
+      list.append(createTextElement(
+        documentRef,
+        'p',
+        '아직 저장된 마법이 없습니다. 영창문을 만들어 첫 마법을 제작하세요.',
+        'status-line',
+      ));
       return;
     }
-    $('#perk-count').textContent = `${selected.length} / ${catalog.maxPerks}`;
-  }
-  await savePreparation();
-});
-$('#preparation-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  await audio.unlock();
-  const self = state.room?.players.find(({ id }) => id === socket.id);
-  if (!self?.ready && !(await savePreparation())) return;
-  const result = await emitAck('set-ready', { ready: !self?.ready });
-  if (!result.ok) showToast(result.error);
-  else renderLobby(result.room);
-});
-$('#copy-room-code').addEventListener('click', async () => {
-  const code = state.room?.code ?? '';
-  try {
-    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-    await navigator.clipboard.writeText(code);
-    showToast('초대 코드를 복사했습니다.');
-  } catch {
-    showToast(`복사하지 못했습니다. 초대 코드: ${code}`);
-  }
-});
-$('#leave-room').addEventListener('click', returnToMain);
-$('#return-main').addEventListener('click', returnToMain);
-$('#connection-return-main').addEventListener('click', returnToMain);
-$('#reduced-motion').addEventListener('change', (event) => {
-  state.reducedMotion = event.target.checked;
-  document.body.classList.toggle('reduce-motion', state.reducedMotion);
-});
 
-window.addEventListener('keydown', (event) => {
-  if (state.screen === 'game' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(event.code)) {
+    for (const spell of state.savedSpells) {
+      const equipped = state.equippedSpellIds.includes(spell.id);
+      const card = documentRef.createElement('article');
+      card.className = 'spell-card';
+      card.dataset.equipped = String(equipped);
+      card.style.setProperty('--element-color', ELEMENT_COLORS[spell.element] ?? '#9f7aea');
+
+      const top = documentRef.createElement('div');
+      top.className = 'spell-card__top';
+      top.append(
+        createTextElement(documentRef, 'h5', spell.name),
+        createTextElement(documentRef, 'strong', gradeLabel(spell.grade)),
+      );
+      const incantation = createTextElement(documentRef, 'p', spell.incantation);
+      incantation.title = spell.incantation;
+      const stats = documentRef.createElement('div');
+      stats.className = 'spell-card__stats';
+      stats.append(
+        createTextElement(documentRef, 'span', elementLabel(spell.element)),
+        createTextElement(documentRef, 'span', `MP ${spell.manaCost}`),
+        createTextElement(documentRef, 'span', `DMG ${spell.damage}`),
+      );
+      const actions = documentRef.createElement('div');
+      actions.className = 'spell-card__actions';
+      actions.append(
+        spellActionButton(
+          equipped ? '장착 해제' : '장착',
+          'equip',
+          spell,
+          !equipped && state.equippedSpellIds.length >= MAX_EQUIPPED_SPELLS,
+        ),
+        spellActionButton('수정', 'edit', spell),
+        spellActionButton('삭제', 'delete', spell),
+      );
+      card.append(top, incantation, stats, actions);
+      list.append(card);
+    }
+  }
+
+  function renderPlayerList(room) {
+    const list = $('#player-list');
+    if (!list) return;
+    list.replaceChildren();
+    $('#player-count').textContent = `${room.players.length} / 2`;
+    for (const player of room.players) {
+      const item = documentRef.createElement('li');
+      item.className = 'player-card';
+      const robe = ROBE_CATALOG.find(({ id }) => id === player.robeId);
+      const avatar = createTextElement(documentRef, 'span', (player.name || '?').slice(0, 1), 'player-avatar');
+      avatar.style.setProperty('--robe-color', robe?.color ?? '#635886');
+      const details = documentRef.createElement('div');
+      details.append(
+        createTextElement(documentRef, 'strong', player.name || '이름 없는 마도사'),
+        createTextElement(
+          documentRef,
+          'small',
+          player.connected === false
+            ? '연결 끊김'
+            : player.ready
+              ? '준비 완료'
+              : `마법 ${player.spells?.length ?? 0}개 · ${robe?.name ?? '로브 미선택'}`,
+        ),
+      );
+      const stateLabel = createTextElement(
+        documentRef,
+        'span',
+        player.id === room.hostId ? '방장' : player.ready ? 'READY' : '준비 중',
+        'badge',
+      );
+      item.append(avatar, details, stateLabel);
+      list.append(item);
+    }
+  }
+
+  function renderRobeShop(room) {
+    const stockContainer = $('#robe-stock');
+    if (!stockContainer) return;
+    stockContainer.replaceChildren();
+    for (const robe of ROBE_CATALOG) {
+      const stock = room.robeStock?.find(({ id }) => id === robe.id);
+      const selected = Boolean(stock?.selectedBySelf);
+      const soldOut = Boolean(stock?.soldOut) && !selected;
+      const card = documentRef.createElement('article');
+      card.className = 'robe-card';
+      card.dataset.selected = String(selected);
+      card.dataset.soldOut = String(soldOut);
+      card.style.setProperty('--robe-color', robe.color);
+      card.style.setProperty('--robe-accent', robe.accentColor);
+      card.append(
+        createTextElement(documentRef, 'strong', robe.name),
+        createTextElement(documentRef, 'span', robe.description),
+        createTextElement(documentRef, 'small', `고유 문양 · ${robe.pattern}`),
+      );
+      const buyButton = createTextElement(
+        documentRef,
+        'button',
+        selected ? '선택됨' : soldOut ? '매진' : '구매',
+      );
+      buyButton.type = 'button';
+      buyButton.disabled = selected || soldOut;
+      buyButton.addEventListener('click', async () => {
+        const result = await emitAck('reserve-robe', { robeId: robe.id });
+        if (!result.ok) {
+          showToast(result.error);
+          return;
+        }
+        renderLobby(result.room);
+        showToast(`${robe.name}를 선점했습니다.`);
+      });
+      card.append(buyButton);
+      stockContainer.append(card);
+    }
+    const selectedRobe = ROBE_CATALOG.find((robe) => (
+      room.robeStock?.some(({ id, selectedBySelf }) => id === robe.id && selectedBySelf)
+    ));
+    $('#robe-shop-status').textContent = selectedRobe
+      ? `${selectedRobe.name} 선점 완료 · 색상 ${selectedRobe.color} · 문양 ${selectedRobe.pattern}`
+      : '아직 로브를 구매하지 않았습니다. 매진 전에 하나를 선점하세요.';
+  }
+
+  function stopCountdownPresentation() {
+    if (state.countdownTimer !== null) {
+      windowRef.clearInterval(state.countdownTimer);
+      state.countdownTimer = null;
+    }
+    const overlay = $('#game-countdown');
+    if (overlay) overlay.hidden = true;
+  }
+
+  function renderCountdown(room = state.room) {
+    const seconds = countdownSeconds(room);
+    const status = $('#countdown-status');
+    if (!room || room.phase !== 'countdown') {
+      if (status) status.textContent = '두 마도사가 모두 준비하면 3초 후 시작합니다.';
+      stopCountdownPresentation();
+      return;
+    }
+    if (status) status.textContent = `${seconds || 1}초 후 결투 시작`;
+    const overlay = $('#game-countdown');
+    if (overlay) {
+      overlay.hidden = false;
+      overlay.textContent = seconds > 0 ? String(seconds) : '결투!';
+    }
+  }
+
+  function presentCountdown(room) {
+    state.room = room;
+    state.snapshot = null;
+    showScreen('game');
+    renderCountdown(room);
+    if (state.countdownTimer === null) {
+      state.countdownTimer = windowRef.setInterval(() => renderCountdown(state.room), 100);
+    }
+  }
+
+  function renderLobby(room) {
+    if (!room) return;
+    state.room = room;
+    $('#lobby-room-code').textContent = room.code ?? '------';
+    renderPlayerList(room);
+    renderRobeShop(room);
+    const self = room.players.find(({ id }) => id === socket.id);
+    const readyState = $('#ready-state');
+    readyState.dataset.ready = String(Boolean(self?.ready));
+    readyState.textContent = self?.ready ? '준비 완료' : '준비 전';
+    const readyButton = $('#ready-toggle');
+    readyButton.textContent = self?.ready ? '준비 취소' : '준비 완료';
+    readyButton.disabled = !self || room.phase === 'countdown';
+
+    if (room.phase === 'countdown') {
+      presentCountdown(room);
+    } else if (room.phase !== 'playing') {
+      stopCountdownPresentation();
+      showScreen('lobby');
+      renderCountdown(room);
+    }
+  }
+
+  async function enterRoom(event, payload) {
+    const entryEpoch = state.roomEpoch;
+    const result = await emitAck(event, payload);
+    if (entryEpoch !== state.roomEpoch || result.stale) return;
+    if (!result.ok) {
+      setConnectionStatus(result.error, true);
+      return;
+    }
+    state.roomEpoch += 1;
+    state.activeSessionId = null;
+    renderLobby(result.room);
+    await syncPreparation();
+  }
+
+  async function createRoom() {
+    await enterRoom('create-room', getIdentity());
+  }
+
+  async function joinRoom() {
+    const code = $('#room-code')?.value.trim().toUpperCase() ?? '';
+    if (code.length !== 6) {
+      setConnectionStatus('초대 코드 6자리를 입력해 주세요.', true);
+      return;
+    }
+    await enterRoom('join-room', { ...getIdentity(), code });
+  }
+
+  function clearTyping() {
+    state.activeTyping = null;
+    state.lastResetKey = null;
+    state.lastTypingViewKey = null;
+    if (imeCommitter) imeCommitter.reset();
+    const input = $('#typing-input');
+    if (input) {
+      input.value = '';
+      input.blur();
+    }
+    const bubble = $('#incantation-bubble');
+    if (bubble) bubble.hidden = true;
+  }
+
+  function returnToMain() {
+    if (socket.connected) socket.emit('leave-room');
+    state.roomEpoch += 1;
+    state.activeSessionId = null;
+    stopCountdownPresentation();
+    clearTyping();
+    state.room = null;
+    state.snapshot = null;
+    state.keys.clear();
+    state.spellSlotSignature = '';
+    $('#connection-overlay').hidden = true;
+    documentRef.title = '타자 마법 결투';
+    showScreen('landing');
+  }
+
+  function renderSpellSlots(self) {
+    const spells = Array.isArray(self?.spells) ? self.spells.slice(0, MAX_EQUIPPED_SPELLS) : [];
+    const signature = spells.map(({ id, name, grade, manaCost }) => (
+      `${id}|${name}|${grade}|${manaCost}`
+    )).join('::');
+    const container = $('#spell-slots');
+    if (signature !== state.spellSlotSignature) {
+      state.spellSlotSignature = signature;
+      container.replaceChildren();
+      spells.forEach((spell, index) => {
+        const button = documentRef.createElement('button');
+        button.type = 'button';
+        button.className = 'spell-slot';
+        button.dataset.slot = String(index);
+        button.style.setProperty('--element-color', ELEMENT_COLORS[spell.element] ?? '#9f7aea');
+        button.append(
+          createTextElement(documentRef, 'kbd', String(index + 1)),
+          createTextElement(documentRef, 'strong', spell.name),
+          createTextElement(documentRef, 'small', `${gradeLabel(spell.grade)} · MP ${spell.manaCost}`),
+        );
+        button.addEventListener('click', () => startCast(index));
+        container.append(button);
+      });
+    }
+    [...container.children].forEach((button, index) => {
+      const spell = spells[index];
+      button.disabled = !spell
+        || self?.state !== 'mobile'
+        || Boolean(state.activeTyping)
+        || Number(self?.mana) < Number(spell.manaCost);
+    });
+  }
+
+  function positionIncantationBubble(self) {
+    const bubble = $('#incantation-bubble');
+    if (!bubble || bubble.hidden || !self) return;
+    const centerX = (Number(self.x) || 0) + (Number(self.width) || 44) / 2;
+    const topY = Number(self.y) || 0;
+    bubble.style.left = `${clamp((centerX / ARENA_WIDTH) * 100, 10, 90)}%`;
+    bubble.style.top = `${clamp((topY / ARENA_HEIGHT) * 100, 18, 78)}%`;
+    bubble.style.bottom = 'auto';
+    bubble.style.transform = 'translate(-50%, calc(-100% - 12px))';
+  }
+
+  function keepCurrentCharacterVisible(typing) {
+    const key = `${typing?.id ?? ''}:${typing?.progress ?? 0}`;
+    if (state.lastTypingViewKey === key) return;
+    state.lastTypingViewKey = key;
+    const currentCharacter = $('#current-character');
+    const line = currentCharacter?.parentElement;
+    if (!line) return;
+    windowRef.requestAnimationFrame(() => {
+      const currentTop = Number(currentCharacter.offsetTop) || 0;
+      const visibleHeight = Number(line.clientHeight) || 0;
+      line.scrollTop = Math.max(0, currentTop - visibleHeight / 2);
+    });
+  }
+
+  function renderTyping(typing = state.activeTyping) {
+    const bubble = $('#incantation-bubble');
+    if (!typing?.active && !typing?.target) {
+      bubble.hidden = true;
+      return;
+    }
+    const view = splitTypingView(typing);
+    bubble.hidden = false;
+    $('#typed-text').textContent = view.typed;
+    $('#current-character').textContent = view.current;
+    $('#remaining-text').textContent = view.remaining;
+    const spell = state.snapshot?.self?.spells?.find(({ id }) => id === typing.spellId);
+    const meditation = typing.mode === 'meditation';
+    $('#cast-spell-name').textContent = meditation
+      ? '명상 · 한 글자당 마나 +1'
+      : spell?.name ?? '마법 영창';
+    $('#cast-grade').textContent = meditation ? 'MANA' : gradeLabel(spell?.grade);
+    positionIncantationBubble(state.snapshot?.self);
+    keepCurrentCharacterVisible(typing);
+  }
+
+  function applyTypingState(typing, { focus = true } = {}) {
+    if (!typing) return;
+    const current = state.activeTyping;
+    if (current?.id === typing.id && Number(typing.seq) < Number(current.seq)) return;
+    const isNew = current?.id !== typing.id;
+    state.activeTyping = { ...typing };
+    renderTyping();
+
+    if (typing.reset) {
+      const resetKey = `${typing.id}:${typing.seq}`;
+      if (state.lastResetKey !== resetKey) {
+        state.lastResetKey = resetKey;
+        showToast('오타! 영창이 처음부터 다시 시작됩니다.');
+        const bubble = $('#incantation-bubble');
+        bubble.dataset.reset = 'true';
+        windowRef.setTimeout(() => {
+          if (bubble.dataset.reset === 'true') bubble.dataset.reset = 'false';
+        }, 260);
+      }
+    }
+
+    if (focus && (isNew || documentRef.activeElement !== $('#typing-input'))) {
+      const input = $('#typing-input');
+      input.value = '';
+      windowRef.requestAnimationFrame(() => input.focus({ preventScroll: true }));
+    }
+  }
+
+  function renderOpponentCast(opponent) {
+    const panel = $('#opponent-cast');
+    const active = opponent?.state === 'casting' && Number(opponent.castingProgress) >= 0;
+    panel.hidden = !active;
+    if (!active) return;
+    $('#opponent-cast-label').textContent = `상대 ${elementLabel(opponent.castingElement)} ${gradeLabel(opponent.castingGrade)} 영창 중`;
+    const bar = panel.querySelector('i');
+    bar.style.width = `${clamp(opponent.castingProgress, 0, 1) * 100}%`;
+  }
+
+  function renderMeditationStatus(self) {
+    const target = $('#meditation-status');
+    const cooldown = Math.max(0, Number(self?.meditationCooldown) || 0);
+    if (self?.state === 'meditating') {
+      target.textContent = '명상 중 · 오타 시 종료 · 한 글자당 MP +1';
+    } else if (cooldown > 0) {
+      target.textContent = `명상 재정비 ${cooldown.toFixed(1)}초`;
+    } else if (Number(self?.mana) >= Number(self?.maxMana)) {
+      target.textContent = '마나 충전 완료';
+    } else {
+      target.textContent = '명상 준비 · R';
+    }
+  }
+
+  function showResult(snapshot) {
+    const winnerId = snapshot?.winnerId;
+    const selfId = snapshot?.self?.id ?? socket.id;
+    const won = winnerId && winnerId === selfId;
+    const draw = !winnerId;
+    $('#result-emblem').textContent = draw ? '≡' : won ? '✦' : '×';
+    $('#result-title').textContent = draw ? '무승부' : won ? '결투 승리' : '결투 패배';
+    $('#result-summary').textContent = snapshot.endReason === 'timeout'
+      ? '시간이 다했습니다. 남은 체력으로 승부를 결정했습니다.'
+      : snapshot.endReason === 'disconnect'
+        ? '상대의 연결이 끊어져 결투가 종료되었습니다.'
+        : '마법 결투가 끝났습니다.';
+    clearTyping();
+    documentRef.title = `${$('#result-title').textContent} · 타자 마법 결투`;
+    showScreen('result');
+  }
+
+  function renderSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    state.snapshot = snapshot;
+    const self = snapshot.self;
+    if (!self) return;
+    const opponent = snapshot.players?.find(({ id }) => id !== self.id) ?? null;
+    $('#self-name').textContent = self.name ?? '나';
+    $('#health-value').textContent = String(Math.max(0, Math.ceil(Number(self.hp) || 0)));
+    $('#health-bar').style.width = `${clamp((self.hp / Math.max(1, self.maxHp)) * 100, 0, 100)}%`;
+    $('#mana-value').textContent = `${Math.floor(Number(self.mana) || 0)} / ${Math.floor(Number(self.maxMana) || 100)}`;
+    $('#mana-bar').style.width = `${clamp((self.mana / Math.max(1, self.maxMana)) * 100, 0, 100)}%`;
+    $('#round-timer').textContent = formatTime(snapshot.timeRemaining);
+    $('#opponent-name').textContent = opponent?.name ?? '상대';
+    $('#opponent-health-value').textContent = String(Math.max(0, Math.ceil(Number(opponent?.hp) || 0)));
+    $('#opponent-health-bar').style.width = `${clamp(((opponent?.hp ?? 0) / Math.max(1, opponent?.maxHp ?? 100)) * 100, 0, 100)}%`;
+    renderSpellSlots(self);
+    renderOpponentCast(opponent);
+    renderMeditationStatus(self);
+
+    if (self.typing) {
+      applyTypingState(self.typing, { focus: false });
+    } else if (state.activeTyping && !['casting', 'meditating'].includes(self.state)) {
+      clearTyping();
+    } else {
+      positionIncantationBubble(self);
+    }
+
+    if (snapshot.status === 'finished') showResult(snapshot);
+  }
+
+  async function startCast(slot) {
+    if (state.screen !== 'game' || state.activeTyping || state.snapshot?.status !== 'playing') return;
+    const result = await emitAck('start-cast', { slot });
+    if (!result.ok) {
+      showToast(result.error);
+      return;
+    }
+    state.keys.clear();
+    if (result.typing) applyTypingState(result.typing);
+  }
+
+  async function startMeditation() {
+    if (state.screen !== 'game' || state.activeTyping || state.snapshot?.status !== 'playing') return;
+    const result = await emitAck('start-meditation');
+    if (!result.ok) {
+      showToast(result.error);
+      return;
+    }
+    state.keys.clear();
+    if (result.typing) applyTypingState(result.typing);
+  }
+
+  async function cancelActiveTyping() {
+    if (!state.activeTyping) return;
+    const capturedTypingId = state.activeTyping.id;
+    const result = await emitAck('typing-cancel', { typingId: capturedTypingId });
+    if (!result.ok) {
+      showToast(result.error);
+      return;
+    }
+    clearTyping();
+  }
+
+  async function commitTypingText(text) {
+    const typing = state.activeTyping;
+    const payload = buildTypingCommit(typing, text);
+    if (!payload) return;
+    const result = await emitAck('typing-commit', payload);
+    if (!result.ok) {
+      showToast(result.error);
+      return;
+    }
+    if (result.typing) applyTypingState(result.typing, { focus: false });
+    if (result.completed) {
+      showToast('마법 발동!');
+      clearTyping();
+    } else if (result.ended) {
+      showToast(`명상 종료 · 마나 +${result.manaGained ?? 0} · 5초 재정비`);
+      clearTyping();
+    }
+  }
+
+  function queueTypingCommit(text) {
+    const capturedTypingId = state.activeTyping?.id;
+    if (!capturedTypingId) return;
+    state.typingCommitChain = state.typingCommitChain
+      .then(() => {
+        if (!isSameTypingSession(state.activeTyping, capturedTypingId)) return undefined;
+        return commitTypingText(text);
+      })
+      .catch(() => showToast('타자 입력을 처리하지 못했습니다.'));
+  }
+
+  imeCommitter = createImeCommitter(queueTypingCommit);
+  const typingInput = $('#typing-input');
+  typingInput.addEventListener('compositionstart', () => imeCommitter.compositionStart());
+  typingInput.addEventListener('compositionend', (event) => {
+    imeCommitter.compositionEnd(typingInput.value || event.data);
+    typingInput.value = '';
+  });
+  typingInput.addEventListener('input', (event) => {
+    imeCommitter.input(typingInput.value, { isComposing: event.isComposing });
+    if (!event.isComposing) typingInput.value = '';
+  });
+  typingInput.addEventListener('paste', (event) => {
     event.preventDefault();
+    showToast('붙여넣기는 사용할 수 없습니다. 한 글자씩 영창해 주세요.');
+  });
+
+  function currentInput() {
+    return {
+      left: state.keys.has('KeyA'),
+      right: state.keys.has('KeyD'),
+      jump: state.keys.has('Space'),
+      dash: state.keys.has('ShiftLeft') || state.keys.has('ShiftRight'),
+    };
   }
-  state.keys.add(event.code);
-  audio.unlock();
-});
-window.addEventListener('keyup', (event) => state.keys.delete(event.code));
-window.addEventListener('blur', () => state.keys.clear());
-window.addEventListener('resize', () => renderer.resize());
-canvas.addEventListener('pointermove', (event) => {
-  state.facing = Math.atan2(event.clientY - window.innerHeight / 2, event.clientX - window.innerWidth / 2);
-  state.pointerAiming = true;
-});
 
-socket.on('connect', () => {
-  setStatus('서버 연결 완료 · 경기를 시작할 수 있습니다.');
-  if (socket.recovered || state.screen === 'landing') $('#connection-overlay').hidden = true;
-});
-socket.on('disconnect', () => {
-  setStatus('서버 연결이 끊겼습니다. 재연결 중…', true);
-  state.keys.clear();
-  if (state.screen !== 'landing') $('#connection-overlay').hidden = false;
-});
-socket.on('lobby-state', renderLobby);
-socket.on('countdown-started', (room) => {
-  if (!state.room || room?.code !== state.room.code) return;
-  state.room = {
-    ...state.room,
-    phase: room.phase,
-    countdownEndsAt: room.countdownEndsAt,
-  };
-  renderCountdown();
-});
-socket.on('game-start', (payload) => {
-  state.room = payload.room ?? state.room ?? payload;
-  state.pointerAiming = false;
-  showScreen('game');
-  showToast('소등되었습니다. 야간 활동을 시작하세요.');
-  if (payload.snapshot) renderSnapshot(payload.snapshot);
-});
-socket.on('snapshot', renderSnapshot);
-socket.on('teacher-step', pulseThreat);
-socket.on('notice', showToast);
+  $('#create-room-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void createRoom();
+  });
+  $('#join-room-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void joinRoom();
+  });
+  $('#spell-editor-form').addEventListener('input', renderSpellPreview);
+  $('#spell-editor-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const validation = validateSpell(spellDraft());
+    if (!validation.ok) {
+      showToast(validation.errors[0]?.message ?? '마법 정보를 확인해 주세요.');
+      renderSpellPreview();
+      return;
+    }
+    const spell = validation.value;
+    try {
+      const editingExisting = state.savedSpells.some(({ id }) => id === spell.id);
+      saveStoredSpell(spell, documentRef);
+      state.savedSpells = editingExisting
+        ? state.savedSpells.map((entry) => entry.id === spell.id ? spell : entry)
+        : [...state.savedSpells, spell].slice(0, MAX_STORED_SPELLS);
+      if (!editingExisting && state.equippedSpellIds.length < MAX_EQUIPPED_SPELLS) {
+        state.equippedSpellIds.push(spell.id);
+        persistEquippedSpells();
+      }
+      resetSpellEditor();
+      renderSavedSpells();
+      await syncPreparation();
+      showToast(`${spell.name} 저장 완료 · ${gradeLabel(spell.grade)}`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '마법을 저장하지 못했습니다.');
+    }
+  });
+  $('#cancel-spell-edit').addEventListener('click', resetSpellEditor);
+  $('#ready-toggle').addEventListener('click', async () => {
+    const self = state.room?.players.find(({ id }) => id === socket.id);
+    if (!self) return;
+    if (!self.ready && state.equippedSpellIds.length === 0) {
+      showToast('마법을 하나 이상 장착해 주세요.');
+      return;
+    }
+    if (!self.ready && !self.robeId) {
+      showToast('중앙 상점에서 로브를 선점해 주세요.');
+      return;
+    }
+    const result = await emitAck('set-ready', { ready: !self.ready });
+    if (!result.ok) showToast(result.error);
+    else renderLobby(result.room);
+  });
+  $('#copy-room-code').addEventListener('click', async () => {
+    const code = state.room?.code ?? '';
+    try {
+      if (!windowRef.navigator?.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await windowRef.navigator.clipboard.writeText(code);
+      showToast('초대 코드를 복사했습니다.');
+    } catch {
+      showToast(`복사하지 못했습니다. 초대 코드: ${code}`);
+    }
+  });
+  $('#leave-room').addEventListener('click', returnToMain);
+  $('#return-main').addEventListener('click', returnToMain);
+  $('#connection-return-main').addEventListener('click', returnToMain);
+  $('#reduced-motion').addEventListener('change', (event) => {
+    state.reducedMotion = Boolean(event.target.checked);
+    renderer.setReducedMotion(state.reducedMotion);
+    documentRef.body.classList.toggle('reduce-motion', state.reducedMotion);
+    storageSet(windowRef.localStorage, REDUCED_MOTION_KEY, String(state.reducedMotion));
+  });
 
-window.setInterval(() => {
-  if (state.screen === 'game' && socket.connected) socket.emit('input', currentInput());
-}, 50);
-window.setInterval(() => {
-  if (state.screen === 'lobby') renderCountdown();
-}, 250);
+  const spellKeys = Object.freeze({
+    Digit1: 0,
+    Digit2: 1,
+    Digit3: 2,
+    Digit4: 3,
+    Digit5: 4,
+  });
 
-function frame() {
-  if (state.screen === 'game') renderer.render(state.snapshot);
-  window.requestAnimationFrame(frame);
+  windowRef.addEventListener('keydown', (event) => {
+    if (state.screen !== 'game' || state.snapshot?.status !== 'playing') return;
+    if (state.activeTyping) {
+      if (event.code === 'Escape') {
+        event.preventDefault();
+        void cancelActiveTyping();
+      }
+      return;
+    }
+    if (Object.hasOwn(spellKeys, event.code)) {
+      event.preventDefault();
+      if (!event.repeat) void startCast(spellKeys[event.code]);
+      return;
+    }
+    if (event.code === 'KeyR') {
+      event.preventDefault();
+      if (!event.repeat) void startMeditation();
+      return;
+    }
+    if (['KeyA', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
+      if (event.code === 'Space') event.preventDefault();
+      state.keys.add(event.code);
+    }
+  });
+  windowRef.addEventListener('keyup', (event) => state.keys.delete(event.code));
+  windowRef.addEventListener('blur', () => state.keys.clear());
+  windowRef.addEventListener('resize', () => renderer.resize());
+  canvas.addEventListener('pointerdown', () => {
+    if (state.activeTyping) typingInput.focus({ preventScroll: true });
+    else canvas.focus({ preventScroll: true });
+  });
+
+  socket.on('connect', () => {
+    setConnectionStatus('서버 연결 완료 · 마법 결투를 준비할 수 있습니다.');
+    if (socket.recovered || state.screen === 'landing') $('#connection-overlay').hidden = true;
+  });
+  socket.on('disconnect', () => {
+    setConnectionStatus('서버 연결이 끊어졌습니다. 재연결 중…', true);
+    state.roomEpoch += 1;
+    state.activeSessionId = null;
+    state.keys.clear();
+    clearTyping();
+    if (state.screen !== 'landing') $('#connection-overlay').hidden = false;
+  });
+  socket.on('lobby-state', (room) => {
+    if (!state.room || room?.code !== state.room.code) return;
+    renderLobby(room);
+  });
+  socket.on('countdown-started', (room) => {
+    if (!state.room || room?.code !== state.room.code) return;
+    renderLobby(room);
+  });
+  socket.on('game-start', (payload) => {
+    if (!state.room || payload?.room?.code !== state.room.code) return;
+    stopCountdownPresentation();
+    state.room = payload?.room ?? state.room;
+    state.activeSessionId = payload?.snapshot?.sessionId ?? null;
+    state.keys.clear();
+    showScreen('game');
+    if (payload?.snapshot) renderSnapshot(payload.snapshot);
+    showToast('결투 시작! 영창으로 상대를 압도하세요.');
+  });
+  socket.on('snapshot', (snapshot) => {
+    if (!state.activeSessionId || snapshot?.sessionId !== state.activeSessionId
+      || snapshot?.roomCode !== state.room?.code) return;
+    renderSnapshot(snapshot);
+  });
+  socket.on('typing-state', (typing) => {
+    if (!state.activeSessionId || typing?.sessionId !== state.activeSessionId) return;
+    applyTypingState(typing);
+  });
+  socket.on('typing-ended', ({ reason, sessionId } = {}) => {
+    if (!state.activeSessionId || sessionId !== state.activeSessionId) return;
+    if (reason === 'interrupted') showToast('영창이 방해받아 중단되었습니다.');
+    if (reason === 'mistake') showToast('명상 오타 · 5초 재정비');
+    clearTyping();
+  });
+  socket.on('notice', showToast);
+
+  windowRef.setInterval(() => {
+    if (state.screen === 'game' && state.snapshot?.status === 'playing' && socket.connected) {
+      socket.emit('input', currentInput());
+    }
+  }, 50);
+
+  function frame() {
+    if (state.screen === 'game') renderer.render(state.snapshot, socket.id);
+    windowRef.requestAnimationFrame(frame);
+  }
+
+  loadSpellLibrary();
+  renderSavedSpells();
+  renderSpellPreview();
+  const savedName = storageGet(windowRef.localStorage, PLAYER_NAME_KEY);
+  if (savedName) $('#player-name').value = savedName;
+  $('#reduced-motion').checked = state.reducedMotion;
+  documentRef.body.classList.toggle('reduce-motion', state.reducedMotion);
+  frame();
+
+  return Object.freeze({ socket, renderer, state });
 }
 
-const savedName = localStorage.getItem('night-study-name');
-if (savedName) $('#player-name').value = savedName;
-$('#reduced-motion').checked = state.reducedMotion;
-document.body.classList.toggle('reduce-motion', state.reducedMotion);
-frame();
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  bootTypingDuel(document, window);
+}

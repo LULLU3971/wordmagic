@@ -2,162 +2,261 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { RoomManager } from '../server/room-manager.js';
-import { defaultLoadoutForRole } from '../shared/loadouts.js';
 
-function player(id, rolePreference = 'student') {
-  return { id, name: `player-${id}`, rolePreference };
+function player(id) {
+  return { id, name: `player-${id}` };
 }
 
-function selection(role) {
-  return { role, ...defaultLoadoutForRole(role) };
+function spell(id = 'spark', incantation = '불') {
+  return {
+    name: `spell-${id}`,
+    element: 'fire',
+    incantation,
+  };
 }
 
-test('방은 준비 단계와 완전한 플레이어 준비 상태로 생성된다', () => {
+function robeIds(room) {
+  return room.robeStock.map(({ id }) => id);
+}
+
+function reservedBy(room, robeId) {
+  return room.robeStock.find(({ id }) => id === robeId)?.reservedBy ?? null;
+}
+
+function prepare(rooms, code, playerId, robeId, spells = [spell(playerId)]) {
+  rooms.updatePreparation(code, playerId, { spells });
+  rooms.reserveRobe(code, playerId, robeId);
+}
+
+function createDuel() {
   const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
-  const room = rooms.createRoom(player('host', 'teacher'));
+  const room = rooms.createRoom(player('host'));
+  rooms.joinRoom(room.code, player('guest'));
+  const [firstRobe, secondRobe, alternateRobe] = robeIds(room);
+  prepare(rooms, room.code, 'host', firstRobe);
+  prepare(rooms, room.code, 'guest', secondRobe);
+  return { rooms, room, firstRobe, secondRobe, alternateRobe };
+}
+
+test('방은 역할과 봇 없이 1대1 타자 마법 준비 상태로 생성된다', () => {
+  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
+  const room = rooms.createRoom(player('host'));
+  const host = room.players[0];
 
   assert.equal(room.code, 'ABC123');
   assert.equal(room.hostId, 'host');
   assert.equal(room.phase, 'preparing');
   assert.equal(room.started, false);
+  assert.equal(room.countdownEndsAt, null);
   assert.equal(room.countdownGeneration, 0);
   assert.deepEqual(
     {
-      role: room.players[0].role,
-      ready: room.players[0].ready,
-      connected: room.players[0].connected,
+      spells: host.spells,
+      robeId: host.robeId,
+      ready: host.ready,
+      connected: host.connected,
     },
-    { role: 'teacher', ready: false, connected: true },
+    { spells: [], robeId: null, ready: false, connected: true },
   );
-  assert.ok(room.players[0].characterId);
-  assert.equal(room.players[0].itemId, null);
-  assert.ok(Array.isArray(room.players[0].perkIds));
+  assert.equal('role' in host, false);
+  assert.equal('rolePreference' in host, false);
+  assert.equal('isBot' in host, false);
+  assert.ok(room.robeStock.length >= 2);
+  assert.ok(room.robeStock.every(({ id, reservedBy: owner }) => id && owner === null));
 });
 
-test('방 코드는 대소문자와 공백을 무시하고 참가자를 받는다', () => {
+test('방 코드는 대소문자와 공백을 무시하고 정원은 정확히 두 명이다', () => {
   const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
   rooms.createRoom(player('host'));
   const room = rooms.joinRoom(' abc123 ', player('guest'));
 
   assert.equal(room.players.length, 2);
-  assert.equal(room.phase, 'preparing');
+  assert.throws(() => rooms.joinRoom('ABC123', player('third')), /정원|full/i);
+  assert.throws(() => rooms.joinRoom('ABC123', player('guest')), /정원|full|already/i);
 });
 
-test('플레이어는 자신의 역할·캐릭터·아이템·퍽만 유효한 조합으로 변경한다', () => {
+test('플레이어는 유효한 사용자 제작 마법을 최대 다섯 개까지 장착할 수 있다', () => {
+  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
+  const room = rooms.createRoom(player('host'));
+  const incantations = ['불', '불꽃', '화염', '타오르는 불', '붉은 불기둥'];
+  const fiveSpells = incantations.map((incantation, index) => spell(`spell-${index}`, incantation));
+
+  rooms.updatePreparation(room.code, 'host', { spells: fiveSpells });
+  assert.deepEqual(
+    room.players[0].spells.map(({ name, incantation, element }) => ({ name, incantation, element })),
+    fiveSpells,
+  );
+  assert.equal(room.players[0].ready, false);
+
+  assert.throws(
+    () => rooms.updatePreparation(room.code, 'host', { spells: [...fiveSpells, spell('sixth')] }),
+    /5|다섯|spell/i,
+  );
+  assert.throws(
+    () => rooms.updatePreparation(room.code, 'host', { spells: [spell('bad', '')] }),
+    /영창|incantation|spell/i,
+  );
+  assert.throws(
+    () => rooms.updatePreparation(room.code, 'missing', { spells: [spell()] }),
+    /플레이어|player/i,
+  );
+});
+
+test('클라이언트가 보낸 등급·피해·마나 수치를 버리고 서버 계산값만 저장한다', () => {
+  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
+  const room = rooms.createRoom(player('host'));
+  const forged = {
+    ...spell('forged', '검은 불꽃이여 타올라라'),
+    id: 'client-controlled-id',
+    grade: 'ritual',
+    damage: 9999,
+    manaCost: 0,
+    visualScale: 99,
+  };
+
+  rooms.updatePreparation(room.code, 'host', { spells: [forged] });
+  const stored = room.players[0].spells[0];
+  assert.notEqual(stored.damage, forged.damage);
+  assert.notEqual(stored.manaCost, forged.manaCost);
+  assert.notEqual(stored.visualScale, forged.visualScale);
+  assert.ok(stored.grade);
+  assert.ok(stored.graphemeCount > 0);
+});
+
+test('로브 예약은 선착순 단일 소유이며 선택을 바꾸면 이전 로브가 반환된다', () => {
+  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
+  const room = rooms.createRoom(player('host'));
+  rooms.joinRoom(room.code, player('guest'));
+  const [fireRobe, waterRobe, sageRobe] = robeIds(room);
+
+  rooms.reserveRobe(room.code, 'host', fireRobe);
+  rooms.reserveRobe(room.code, 'guest', waterRobe);
+  assert.equal(room.players[0].robeId, fireRobe);
+  assert.equal(reservedBy(room, fireRobe), 'host');
+  assert.throws(
+    () => rooms.reserveRobe(room.code, 'guest', fireRobe),
+    /매진|예약|sold|reserved/i,
+  );
+  assert.equal(room.players.find(({ id }) => id === 'guest').robeId, waterRobe);
+  assert.equal(reservedBy(room, waterRobe), 'guest');
+
+  rooms.reserveRobe(room.code, 'host', sageRobe);
+  assert.equal(reservedBy(room, fireRobe), null);
+  assert.equal(reservedBy(room, sageRobe), 'host');
+  rooms.reserveRobe(room.code, 'guest', fireRobe);
+  assert.equal(reservedBy(room, fireRobe), 'guest');
+  assert.equal(reservedBy(room, waterRobe), null);
+  assert.throws(
+    () => rooms.reserveRobe(room.code, 'host', 'not-a-robe'),
+    /로브|robe/i,
+  );
+});
+
+test('두 명 모두 유효한 마법과 로브를 갖춰야 준비 및 3초 카운트다운이 가능하다', () => {
+  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
+  const room = rooms.createRoom(player('host'));
+  rooms.joinRoom(room.code, player('guest'));
+  const [firstRobe, secondRobe] = robeIds(room);
+
+  assert.throws(() => rooms.setReady(room.code, 'host', true), /마법|주문|spell|loadout/i);
+  rooms.updatePreparation(room.code, 'host', { spells: [spell('host')] });
+  assert.throws(() => rooms.setReady(room.code, 'host', true), /로브|robe/i);
+  rooms.reserveRobe(room.code, 'host', firstRobe);
+  rooms.setReady(room.code, 'host', true);
+  assert.equal(rooms.allHumansReady(room.code), false);
+
+  prepare(rooms, room.code, 'guest', secondRobe, [spell('guest')]);
+  rooms.setReady(room.code, 'guest', true);
+  assert.equal(rooms.allHumansReady(room.code), true);
+
+  const countdown = rooms.beginCountdown(room.code, { now: 1000 });
+  assert.equal(countdown.phase, 'countdown');
+  assert.equal(countdown.countdownEndsAt, 4000);
+});
+
+test('혼자서는 준비를 완료해도 카운트다운을 시작할 수 없다', () => {
+  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
+  const room = rooms.createRoom(player('host'));
+  prepare(rooms, room.code, 'host', robeIds(room)[0]);
+  rooms.setReady(room.code, 'host', true);
+
+  assert.equal(rooms.allHumansReady(room.code), false);
+  assert.throws(() => rooms.beginCountdown(room.code), /두 명|2|ready|준비/i);
+});
+
+test('올바른 세대의 카운트다운만 게임을 시작하며 봇은 추가되지 않는다', () => {
+  const { rooms, room } = createDuel();
+  rooms.setReady(room.code, 'host', true);
+  rooms.setReady(room.code, 'guest', true);
+  const countdown = rooms.beginCountdown(room.code, { now: 2000 });
+  const generation = countdown.countdownGeneration;
+
+  assert.throws(
+    () => rooms.completeCountdown(room.code, generation + 1),
+    /카운트다운|countdown|stale/i,
+  );
+  const started = rooms.completeCountdown(room.code, generation);
+  assert.equal(started.phase, 'playing');
+  assert.equal(started.started, true);
+  assert.equal(started.countdownEndsAt, null);
+  assert.equal(started.players.length, 2);
+  assert.ok(started.players.every(({ spells, robeId }) => spells.length > 0 && robeId));
+  assert.ok(started.players.every((candidate) => !('isBot' in candidate)));
+});
+
+test('마법·로브·준비·퇴장·연결 변경은 진행 중인 카운트다운을 취소한다', () => {
+  const actions = [
+    (rooms, room) => rooms.updatePreparation(room.code, 'host', { spells: [spell('changed')] }),
+    (rooms, room, firstRobe, alternateRobe) => rooms.reserveRobe(room.code, 'host', alternateRobe),
+    (rooms, room) => rooms.setReady(room.code, 'host', false),
+    (rooms, room) => rooms.leaveRoom(room.code, 'guest'),
+    (rooms, room) => rooms.setConnected(room.code, 'guest', false),
+  ];
+
+  for (const act of actions) {
+    const { rooms, room, firstRobe, alternateRobe } = createDuel();
+    rooms.setReady(room.code, 'host', true);
+    rooms.setReady(room.code, 'guest', true);
+    const countdown = rooms.beginCountdown(room.code, { now: 0 });
+    const generation = countdown.countdownGeneration;
+
+    const changed = act(rooms, room, firstRobe, alternateRobe);
+    assert.equal(changed.phase, 'preparing');
+    assert.equal(changed.countdownEndsAt, null);
+    assert.ok(changed.countdownGeneration > generation);
+  }
+});
+
+test('연결 해제와 퇴장은 로브를 즉시 상점에 반환한다', () => {
+  const { rooms, room, firstRobe, secondRobe } = createDuel();
+
+  rooms.setConnected(room.code, 'host', false);
+  assert.equal(room.players.find(({ id }) => id === 'host').robeId, null);
+  assert.equal(reservedBy(room, firstRobe), null);
+
+  rooms.leaveRoom(room.code, 'guest');
+  assert.equal(reservedBy(room, secondRobe), null);
+  assert.equal(room.players.length, 1);
+});
+
+test('방장 이양, 빈 방 삭제, 명시적 방 삭제를 처리한다', () => {
   const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
   rooms.createRoom(player('host'));
   rooms.joinRoom('ABC123', player('guest'));
 
-  const teacher = selection('teacher');
-  const room = rooms.updatePreparation('ABC123', 'guest', teacher);
-  const guest = room.players.find(({ id }) => id === 'guest');
-  assert.deepEqual(
-    {
-      role: guest.role,
-      characterId: guest.characterId,
-      itemId: guest.itemId,
-      perkIds: guest.perkIds,
-      ready: guest.ready,
-    },
-    { ...teacher, ready: false },
-  );
-
-  assert.throws(
-    () => rooms.updatePreparation('ABC123', 'missing', selection('student')),
-    /플레이어|player/i,
-  );
-  assert.throws(
-    () => rooms.updatePreparation('ABC123', 'guest', {
-      ...teacher,
-      perkIds: [...teacher.perkIds, 'extra-perk', 'extra-perk-2'],
-    }),
-    /퍽|perk/i,
-  );
-});
-
-test('모든 연결된 사람이 준비해야 카운트다운을 시작하고 세대 번호로 중복 시작을 막는다', () => {
-  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
-  rooms.createRoom(player('host', 'student'));
-  rooms.joinRoom('ABC123', player('guest', 'teacher'));
-
-  rooms.setReady('ABC123', 'host', true);
-  assert.equal(rooms.allHumansReady('ABC123'), false);
-  rooms.setReady('ABC123', 'guest', true);
-  assert.equal(rooms.allHumansReady('ABC123'), true);
-
-  const countdown = rooms.beginCountdown('ABC123', { now: 1000, countdownMs: 3000 });
-  assert.equal(countdown.phase, 'countdown');
-  assert.equal(countdown.countdownEndsAt, 4000);
-  const generation = countdown.countdownGeneration;
-
-  assert.throws(
-    () => rooms.completeCountdown('ABC123', generation + 1),
-    /카운트다운|countdown/i,
-  );
-  const started = rooms.completeCountdown('ABC123', generation);
-  assert.equal(started.phase, 'playing');
-  assert.equal(started.started, true);
-  assert.equal(started.players.length, 5);
-  assert.equal(started.players.filter(({ role }) => role === 'teacher').length, 1);
-  assert.equal(started.players.filter(({ role }) => role === 'student').length, 4);
-  assert.equal(started.players.filter(({ isBot }) => isBot).length, 3);
-  assert.ok(started.players.every(({ role, characterId, itemId, perkIds }) => (
-    characterId && (role === 'teacher' ? itemId === null : Boolean(itemId))
-      && Array.isArray(perkIds) && perkIds.length <= 3
-  )));
-});
-
-test('준비 변경·입장·퇴장·연결 끊김은 진행 중인 카운트다운을 취소한다', () => {
-  const actions = [
-    (rooms) => rooms.updatePreparation('ABC123', 'host', selection('student')),
-    (rooms) => rooms.joinRoom('ABC123', player('late')),
-    (rooms) => rooms.leaveRoom('ABC123', 'guest'),
-    (rooms) => rooms.setConnected('ABC123', 'guest', false),
-  ];
-
-  for (const act of actions) {
-    const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
-    rooms.createRoom(player('host', 'student'));
-    rooms.joinRoom('ABC123', player('guest', 'teacher'));
-    rooms.setReady('ABC123', 'host', true);
-    rooms.setReady('ABC123', 'guest', true);
-    const before = rooms.beginCountdown('ABC123', { now: 0, countdownMs: 3000 });
-    const generation = before.countdownGeneration;
-
-    const room = act(rooms);
-    assert.equal(room.phase, 'preparing');
-    assert.equal(room.countdownEndsAt, null);
-    assert.ok(room.countdownGeneration > generation);
-  }
-});
-
-test('같은 역할 정원을 넘긴 준비 완료와 수동 경기 시작 우회는 거부된다', () => {
-  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
-  rooms.createRoom(player('host', 'teacher'));
-  rooms.joinRoom('ABC123', player('guest', 'teacher'));
-
-  rooms.setReady('ABC123', 'host', true);
-  assert.throws(() => rooms.setReady('ABC123', 'guest', true), /선생님|teacher/i);
-  assert.throws(() => rooms.startRoom('ABC123', 'host'), /준비|ready|지원하지/i);
-});
-
-test('방 정원은 사람 플레이어 5명을 넘지 않고 방장 이양과 빈 방 삭제를 처리한다', () => {
-  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
-  rooms.createRoom(player('p1'));
-  for (let index = 2; index <= 5; index += 1) rooms.joinRoom('ABC123', player(`p${index}`));
-  assert.throws(() => rooms.joinRoom('ABC123', player('p6')), /정원|full/i);
-
-  const migrated = rooms.leaveRoom('ABC123', 'p1');
-  assert.equal(migrated.hostId, 'p2');
-  for (let index = 2; index <= 5; index += 1) rooms.leaveRoom('ABC123', `p${index}`);
+  const migrated = rooms.leaveRoom('ABC123', 'host');
+  assert.equal(migrated.hostId, 'guest');
+  assert.equal(rooms.leaveRoom('ABC123', 'guest'), null);
   assert.equal(rooms.getRoom('ABC123'), null);
+
+  rooms.createRoom(player('new-host'));
+  assert.equal(rooms.deleteRoom(' abc123 '), true);
+  assert.equal(rooms.deleteRoom('ABC123'), false);
 });
 
-test('서버가 종료된 방을 명시적으로 제거할 수 있다', () => {
+test('준비 절차를 우회한 수동 시작은 허용하지 않는다', () => {
   const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
   rooms.createRoom(player('host'));
 
-  assert.equal(rooms.deleteRoom(' abc123 '), true);
-  assert.equal(rooms.getRoom('ABC123'), null);
-  assert.equal(rooms.deleteRoom('ABC123'), false);
+  assert.throws(() => rooms.startRoom('ABC123', 'host'), /준비|ready/i);
 });

@@ -1,20 +1,37 @@
 import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server as SocketServer } from 'socket.io';
 
 import { RoomManager } from './room-manager.js';
-import { createFootstepEvent } from '../shared/threat.js';
 import {
-  createSimulation,
-  snapshotFor,
-  stepSimulation,
-} from '../shared/simulation.js';
+  applyRobeToPlayer,
+  applyRobeToSpell,
+} from '../shared/spell-system.js';
+import {
+  MEDITATION_COOLDOWN_MS,
+  cancelTyping,
+  commitTyping,
+  segmentGraphemes,
+  startMeditationTyping,
+  startSpellTyping,
+} from '../shared/typing-system.js';
+import {
+  applyMeditationMana,
+  completeDuelCast,
+  createDuelSimulation,
+  failDuelMeditation,
+  stepDuelSimulation,
+} from '../shared/duel-simulation.js';
 
 const PROJECT_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PUBLIC_ROOT = path.join(PROJECT_ROOT, 'public');
 const SHARED_ROOT = path.join(PROJECT_ROOT, 'shared');
+const DEFAULT_COUNTDOWN_MS = 3000;
+const TYPING_TOKEN_CAPACITY = 3;
+const TYPING_TOKENS_PER_SECOND = 30;
 
 const MIME_TYPES = new Map([
   ['.css', 'text/css; charset=utf-8'],
@@ -29,37 +46,48 @@ const MIME_TYPES = new Map([
 
 function safeName(value) {
   const name = typeof value === 'string'
-    ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 12)
+    ? value.replace(/[\u0000-\u001f\u007f]/g, '').normalize('NFC').trim().slice(0, 12)
     : '';
-  return name || '이름 없는 학생';
+  return name || '이름 없는 마도사';
 }
 
-function safeRole(value) {
-  return ['student', 'teacher', 'any'].includes(value) ? value : 'any';
+function publicSpell(spell, includeIncantation) {
+  if (!spell) return null;
+  const value = {
+    id: spell.id,
+    name: spell.name,
+    element: spell.element,
+    grade: spell.grade,
+    manaCost: spell.manaCost,
+    damage: spell.damage,
+    visualScale: spell.visualScale,
+    graphemeCount: spell.graphemeCount,
+  };
+  if (includeIncantation) value.incantation = spell.incantation;
+  return value;
 }
 
 export function clientRoom(room, viewerId = null) {
   if (!room) return null;
-  const viewer = room.players.find(({ id }) => id === viewerId);
   return {
     code: room.code,
     hostId: room.hostId,
     phase: room.phase,
     started: room.started,
     countdownEndsAt: room.countdownEndsAt,
+    durationMs: room.countdownDurationMs ?? DEFAULT_COUNTDOWN_MS,
     players: room.players.map((player) => ({
       id: player.id,
       name: player.name,
-      role: player.role,
-      rolePreference: player.rolePreference,
-      isBot: player.isBot,
       connected: player.connected,
       ready: player.ready,
-      characterId: player.characterId,
-      itemId: player.itemId,
-      ...(player.id === viewerId || (viewer?.role && viewer.role === player.role)
-        ? { perkIds: [...player.perkIds] }
-        : { perksHidden: true }),
+      robeId: player.robeId,
+      spells: player.spells.map((spell) => publicSpell(spell, player.id === viewerId)),
+    })),
+    robeStock: room.robeStock.map(({ id, reservedBy }) => ({
+      id,
+      soldOut: Boolean(reservedBy),
+      selectedBySelf: reservedBy === viewerId,
     })),
   };
 }
@@ -71,7 +99,6 @@ function normalizeStaticRequest(requestUrl = '/') {
   } catch {
     return null;
   }
-
   if (pathname === '/') return { root: PUBLIC_ROOT, relativePath: 'index.html' };
   if (pathname.startsWith('/shared/')) {
     return { root: SHARED_ROOT, relativePath: pathname.slice('/shared/'.length) };
@@ -92,7 +119,6 @@ async function serveStatic(request, response) {
     response.writeHead(400).end('Bad request');
     return;
   }
-
   const resolvedRoot = path.resolve(target.root);
   const filePath = path.resolve(resolvedRoot, target.relativePath);
   const rootPrefix = `${resolvedRoot}${path.sep}`.toLowerCase();
@@ -108,10 +134,13 @@ async function serveStatic(request, response) {
     const body = await readFile(filePath);
     response.writeHead(200, {
       'cache-control': 'no-store',
-      'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       'content-type': MIME_TYPES.get(path.extname(filePath)) ?? 'application/octet-stream',
+      'cross-origin-resource-policy': 'same-origin',
+      'permissions-policy': 'camera=(), microphone=(), geolocation=()',
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
     });
     response.end(request.method === 'HEAD' ? undefined : body);
   } catch {
@@ -129,7 +158,7 @@ export function safeAcknowledge(acknowledge, payload) {
   try {
     acknowledge(payload);
   } catch {
-    // A client-provided acknowledgement must never escape the event boundary.
+    // A client acknowledgement is untrusted application code.
   }
 }
 
@@ -147,59 +176,12 @@ export function sanitizeInput(payload = {}) {
   const source = payload && typeof payload === 'object' && !Array.isArray(payload)
     ? payload
     : {};
-  const rawFacing = Number.isFinite(source.facing) ? source.facing : undefined;
   return {
-    up: Boolean(source.up),
-    down: Boolean(source.down),
     left: Boolean(source.left),
     right: Boolean(source.right),
-    sprint: Boolean(source.sprint),
-    interact: Boolean(source.interact),
-    attack: Boolean(source.attack),
-    useItem: Boolean(source.useItem),
-    facing: rawFacing === undefined
-      ? undefined
-      : Math.atan2(Math.sin(rawFacing), Math.cos(rawFacing)),
+    jump: Boolean(source.jump),
+    dash: Boolean(source.dash),
   };
-}
-
-export function resolveNoticeRecipients(event = {}, players = []) {
-  const source = event && typeof event === 'object' && !Array.isArray(event)
-    ? event
-    : {};
-  const eligiblePlayers = Array.isArray(players)
-    ? players.filter((player) => (
-      player
-      && typeof player.id === 'string'
-      && player.id
-      && !player.isBot
-      && player.connected !== false
-    ))
-    : [];
-  const eligibleIds = new Set(eligiblePlayers.map(({ id }) => id));
-  const selectIds = (ids) => [...new Set(
-    (Array.isArray(ids) ? ids : []).filter((id) => eligibleIds.has(id)),
-  )];
-
-  let audience = source.audience;
-  if (audience === undefined) {
-    if (Array.isArray(source.recipientIds)) audience = 'recipients';
-    else if (typeof source.actorId === 'string') audience = 'actor';
-    else audience = 'global';
-  }
-
-  if (audience === 'actor') return selectIds([source.actorId]);
-  if (audience === 'recipients') return selectIds(source.recipientIds);
-  if (audience === 'global') return eligiblePlayers.map(({ id }) => id);
-  if (audience === 'team') {
-    const actorRole = eligiblePlayers.find(({ id }) => id === source.actorId)?.role;
-    const teamRole = typeof source.teamRole === 'string' ? source.teamRole : actorRole;
-    if (!teamRole) return [];
-    return eligiblePlayers
-      .filter(({ role }) => role === teamRole)
-      .map(({ id }) => id);
-  }
-  return [];
 }
 
 export function createIpRateLimiter({
@@ -228,16 +210,13 @@ export function createIpRateLimiter({
         ? value.trim().slice(0, 128)
         : 'unknown';
       const current = buckets.get(key);
-
       if (current && timestamp - current.startedAt < safeWindowMs) {
         current.count += 1;
         return current.count <= safeLimit;
       }
       if (current) buckets.delete(key);
-
       if (buckets.size >= safeMaxEntries) removeExpired(timestamp);
       if (buckets.size >= safeMaxEntries) return false;
-
       buckets.set(key, { startedAt: timestamp, count: 1 });
       return true;
     },
@@ -250,17 +229,96 @@ export function createIpRateLimiter({
   };
 }
 
-function distanceBetween(first, second) {
-  return Math.hypot(first.x - second.x, first.y - second.y);
+function publicTyping(typing) {
+  if (!typing) return null;
+  const targetCharacters = typing.targetGraphemes ?? segmentGraphemes(typing.target);
+  const offset = typing.kind === 'meditation' ? typing.offset % targetCharacters.length : 0;
+  const rotated = offset
+    ? [...targetCharacters.slice(offset), ...targetCharacters.slice(0, offset)]
+    : [...targetCharacters];
+  return {
+    id: typing.typingId,
+    mode: typing.kind,
+    target: rotated.join(''),
+    progress: typing.kind === 'meditation'
+      ? typing.progress % targetCharacters.length
+      : typing.progress,
+    seq: typing.lastSeq,
+    spellId: typing.spellId ?? null,
+    active: typing.active,
+    reset: typing.reset,
+  };
+}
+
+function cloneProjectile(projectile) {
+  return { ...projectile };
+}
+
+function cloneEffect(effect) {
+  return { ...effect };
+}
+
+export function clientSnapshot(session, viewerId) {
+  const { state } = session;
+  const selfState = state.players.find(({ id }) => id === viewerId);
+  if (!selfState) return null;
+  const players = state.players.map((player) => {
+    const typing = session.typing.get(player.id);
+    const castingSpell = typing?.kind === 'spell'
+      ? state.spellCatalog[typing.spellId]
+      : null;
+    return {
+      id: player.id,
+      name: player.name,
+      x: player.x,
+      y: player.y,
+      width: player.width,
+      height: player.height,
+      velocityX: player.velocityX,
+      velocityY: player.velocityY,
+      facing: player.facing,
+      onGround: player.onGround,
+      hp: player.hp,
+      maxHp: player.maxHp,
+      mana: player.id === viewerId ? player.mana : undefined,
+      maxMana: player.id === viewerId ? player.maxMana : undefined,
+      state: player.state,
+      robeId: player.robeId,
+      dashCooldown: player.id === viewerId ? player.dashCooldown : undefined,
+      meditationCooldown: player.id === viewerId ? player.meditationCooldown : undefined,
+      castingElement: castingSpell?.element,
+      castingGrade: castingSpell?.grade,
+      castingProgress: typing
+        ? typing.progress / Math.max(1, typing.targetGraphemes.length)
+        : 0,
+    };
+  });
+  const self = players.find(({ id }) => id === viewerId);
+  self.spells = session.loadouts.get(viewerId).map((spell) => publicSpell(spell, true));
+  self.typing = publicTyping(session.typing.get(viewerId));
+  return {
+    sessionId: session.id,
+    roomCode: session.code,
+    tick: state.tick,
+    status: state.status,
+    winnerId: state.winnerId,
+    endReason: state.endReason,
+    timeRemaining: state.timeRemaining,
+    arena: state.arena,
+    self,
+    players,
+    projectiles: state.projectiles.map(cloneProjectile),
+    effects: state.effects.map(cloneEffect),
+  };
 }
 
 export async function startServer({
   port = 3000,
   host = '127.0.0.1',
-  tickRate = 20,
+  tickRate = 30,
   disconnectGraceMs = 5000,
   finishedSessionTtlMs = 120000,
-  preparationCountdownMs = 3000,
+  preparationCountdownMs = DEFAULT_COUNTDOWN_MS,
   roomIpRateLimit = 12,
   roomIpRateWindowMs = 10000,
   roomIpRateMaxEntries = 2048,
@@ -269,7 +327,7 @@ export async function startServer({
   const sessions = new Map();
   const pendingDisconnects = new Map();
   const countdownTimers = new Map();
-  const safeTickRate = Math.max(10, Math.min(60, Number(tickRate) || 20));
+  const safeTickRate = Math.max(10, Math.min(60, Number(tickRate) || 30));
   const tickSeconds = 1 / safeTickRate;
   const safeDisconnectGraceMs = Math.max(0, Number(disconnectGraceMs) || 0);
   const safeFinishedSessionTtlMs = Math.max(1000, Number(finishedSessionTtlMs) || 120000);
@@ -279,8 +337,8 @@ export async function startServer({
     windowMs: roomIpRateWindowMs,
     maxEntries: roomIpRateMaxEntries,
   });
-  const httpServer = createServer((request, response) => {
-    serveStatic(request, response);
+  const httpServer = createServer({ maxHeaderSize: 32 * 1024 }, (request, response) => {
+    void serveStatic(request, response);
   });
   const io = new SocketServer(httpServer, {
     allowRequest(request, callback) {
@@ -294,65 +352,6 @@ export async function startServer({
     maxHttpBufferSize: 32 * 1024,
   });
 
-  function broadcastLobby(room) {
-    if (!room) return;
-    for (const player of room.players) {
-      if (!player.isBot && player.connected) {
-        io.to(player.id).emit('lobby-state', clientRoom(room, player.id));
-      }
-    }
-  }
-
-  function sendSnapshot(session, playerId, eventName = 'snapshot') {
-    const snapshot = snapshotFor(session.state, playerId, {
-      includeMap: eventName === 'game-start',
-    });
-    if (!snapshot) return;
-    if (eventName === 'game-start') {
-      const publicRoom = clientRoom(session.room, playerId);
-      io.to(playerId).emit('game-start', {
-        ...publicRoom,
-        room: publicRoom,
-        snapshot,
-      });
-    } else {
-      io.to(playerId).emit(eventName, snapshot);
-    }
-  }
-
-  function sendSessionSnapshots(session, eventName = 'snapshot') {
-    for (const player of session.state.players) {
-      if (!player.isBot) sendSnapshot(session, player.id, eventName);
-    }
-  }
-
-  function dispatchSimulationEvents(session) {
-    for (const event of session.state.events) {
-      if (event.type === 'notice') {
-        for (const recipientId of resolveNoticeRecipients(event, session.state.players)) {
-          io.to(recipientId).emit('notice', event.message);
-        }
-        continue;
-      }
-      if (event.type !== 'teacher-step-source') continue;
-
-      const teacher = session.state.players.find(({ id }) => id === event.teacherId);
-      if (!teacher) continue;
-      for (const student of session.state.players) {
-        if (student.role !== 'student' || student.isBot || student.status !== 'active') continue;
-        const footstep = createFootstepEvent({
-          sequence: event.sequence,
-          serverTick: event.serverTick,
-          distance: distanceBetween(teacher, student),
-          moving: true,
-          gait: event.gait,
-          audibleRadius: event.gait === 'chase' ? 820 : 720,
-        });
-        if (footstep.visual.intensity > 0) io.to(student.id).emit('teacher-step', footstep);
-      }
-    }
-  }
-
   function withinRateLimit(socket, bucket, limit, windowMs) {
     const now = Date.now();
     socket.data.rateLimits ??= {};
@@ -363,6 +362,45 @@ export async function startServer({
     }
     current.count += 1;
     return current.count <= limit;
+  }
+
+  function broadcastLobby(room) {
+    if (!room) return;
+    for (const player of room.players) {
+      if (player.connected) io.to(player.id).emit('lobby-state', clientRoom(room, player.id));
+    }
+  }
+
+  function broadcastCountdown(room) {
+    for (const player of room.players) {
+      if (player.connected) {
+        io.to(player.id).emit('countdown-started', clientRoom(room, player.id));
+      }
+    }
+  }
+
+  function sendSnapshot(session, playerId, eventName = 'snapshot') {
+    const snapshot = clientSnapshot(session, playerId);
+    if (!snapshot) return;
+    if (eventName === 'game-start') {
+      io.to(playerId).emit('game-start', {
+        room: clientRoom(session.room, playerId),
+        snapshot,
+      });
+      return;
+    }
+    io.to(playerId).emit(eventName, snapshot);
+  }
+
+  function sendSessionSnapshots(session, eventName = 'snapshot') {
+    for (const player of session.state.players) sendSnapshot(session, player.id, eventName);
+  }
+
+  function cancelCountdownTimer(code) {
+    const pending = countdownTimers.get(code);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    countdownTimers.delete(code);
   }
 
   function destroyRoom(code) {
@@ -377,19 +415,42 @@ export async function startServer({
     io.in(code).socketsLeave(code);
   }
 
-  function cancelCountdownTimer(code) {
-    const pending = countdownTimers.get(code);
-    if (!pending) return;
-    clearTimeout(pending.timer);
-    countdownTimers.delete(code);
-  }
-
   function createGameSession(room) {
+    const loadouts = new Map();
+    const simulationPlayers = [];
+    const spellCatalog = [];
+    for (const roomPlayer of room.players) {
+      const runtimePlayer = applyRobeToPlayer({
+        id: roomPlayer.id,
+        name: roomPlayer.name,
+        maxHp: 100,
+        hp: 100,
+        maxMana: 100,
+        startingMana: 60,
+      }, roomPlayer.robeId);
+      simulationPlayers.push(runtimePlayer);
+      const runtimeSpells = roomPlayer.spells.map((spell, index) => {
+        const enhanced = applyRobeToSpell(spell, roomPlayer.robeId);
+        return {
+          ...enhanced,
+          id: `${roomPlayer.id}:${index}:${spell.id}`,
+          sourceId: spell.id,
+        };
+      });
+      loadouts.set(roomPlayer.id, runtimeSpells);
+      spellCatalog.push(...runtimeSpells);
+    }
+
     const session = {
+      id: randomUUID(),
       code: room.code,
       room,
-      state: createSimulation(room.players, { roundSeconds: 12 * 60 }),
+      state: createDuelSimulation(simulationPlayers, { spellCatalog, roundSeconds: 90 }),
+      loadouts,
       inputs: {},
+      typing: new Map(),
+      typingPacing: new Map(),
+      meditationOffsets: new Map(),
       finishedAt: null,
       resultSent: false,
     };
@@ -403,9 +464,10 @@ export async function startServer({
     const countdown = rooms.beginCountdown(room.code, {
       countdownMs: safePreparationCountdownMs,
     });
+    countdown.countdownDurationMs = safePreparationCountdownMs;
     const generation = countdown.countdownGeneration;
     broadcastLobby(countdown);
-    io.to(countdown.code).emit('countdown-started', clientRoom(countdown));
+    broadcastCountdown(countdown);
     const timer = setTimeout(() => {
       countdownTimers.delete(countdown.code);
       try {
@@ -421,25 +483,85 @@ export async function startServer({
     return countdown;
   }
 
+  function sessionFor(socket) {
+    return sessions.get(socket.data.roomCode) ?? null;
+  }
+
+  function activePlayer(session, socket) {
+    return session?.state.players.find(({ id }) => id === socket.id) ?? null;
+  }
+
+  function transitionImmediately(session, playerId, input) {
+    stepDuelSimulation(session.state, { [playerId]: input }, 0.000001);
+  }
+
+  function resetTypingPacing(session, playerId) {
+    session.typingPacing.set(playerId, {
+      tokens: TYPING_TOKEN_CAPACITY,
+      updatedAt: Date.now(),
+    });
+  }
+
+  function consumeTypingToken(session, playerId) {
+    const now = Date.now();
+    const current = session.typingPacing.get(playerId) ?? {
+      tokens: TYPING_TOKEN_CAPACITY,
+      updatedAt: now,
+    };
+    const elapsedSeconds = Math.max(0, now - current.updatedAt) / 1000;
+    const tokens = Math.min(
+      TYPING_TOKEN_CAPACITY,
+      current.tokens + elapsedSeconds * TYPING_TOKENS_PER_SECOND,
+    );
+    if (tokens < 1) {
+      session.typingPacing.set(playerId, { tokens, updatedAt: now });
+      return false;
+    }
+    session.typingPacing.set(playerId, { tokens: tokens - 1, updatedAt: now });
+    return true;
+  }
+
+  function clearInterruptedTyping(session) {
+    for (const [playerId, typing] of session.typing) {
+      const player = session.state.players.find(({ id }) => id === playerId);
+      const expectedState = typing.kind === 'spell' ? 'casting' : 'meditating';
+      if (player?.state === expectedState && session.state.status === 'playing') continue;
+      const cancelled = cancelTyping(typing, 'interrupted');
+      if (typing.kind === 'meditation' && Number.isSafeInteger(cancelled.resumeOffset)) {
+        session.meditationOffsets.set(playerId, cancelled.resumeOffset);
+      }
+      session.typing.delete(playerId);
+      session.typingPacing.delete(playerId);
+      io.to(playerId).emit('typing-ended', {
+        reason: 'interrupted', sessionId: session.id, roomCode: session.code,
+      });
+    }
+  }
+
   function finalizePlayerLeave(code, playerId) {
     if (!code) return;
     const session = sessions.get(code);
     if (session) {
       delete session.inputs[playerId];
-      const player = session.state.players.find(({ id }) => id === playerId);
-      if (player) {
-        player.isBot = true;
-        if (!player.name.endsWith(' AI')) player.name = `${player.name} AI`;
-      }
-      const hasHumanPlayer = session.state.players.some(({ isBot }) => !isBot);
-      if (!hasHumanPlayer) {
-        destroyRoom(code);
-        return;
+      session.typing.delete(playerId);
+      session.typingPacing.delete(playerId);
+      const departed = session.state.players.find(({ id }) => id === playerId);
+      const opponent = session.state.players.find(({ id }) => id !== playerId);
+      if (session.state.status === 'playing' && departed && opponent) {
+        departed.hp = 0;
+        departed.state = 'defeated';
+        session.state.status = 'finished';
+        session.state.winnerId = opponent.id;
+        session.state.endReason = 'disconnect';
+        session.finishedAt = Date.now();
+        sendSessionSnapshots(session);
       }
     }
-    const departingPlayerExists = rooms.getRoom(code)?.players.some(({ id }) => id === playerId);
     const room = rooms.leaveRoom(code, playerId);
-    if (departingPlayerExists) cancelCountdownTimer(code);
+    if (!room) {
+      destroyRoom(code);
+      return;
+    }
     broadcastLobby(room);
   }
 
@@ -455,15 +577,17 @@ export async function startServer({
   }
 
   io.on('connection', (socket) => {
-    const recoveredDisconnect = pendingDisconnects.get(socket.id);
-    if (recoveredDisconnect) {
-      clearTimeout(recoveredDisconnect.timer);
+    const recovered = pendingDisconnects.get(socket.id);
+    if (recovered) {
+      clearTimeout(recovered.timer);
       pendingDisconnects.delete(socket.id);
     }
     if (socket.data.roomCode) {
       try {
         const room = rooms.setConnected(socket.data.roomCode, socket.id, true);
         broadcastLobby(room);
+        const session = sessions.get(room.code);
+        if (session) sendSnapshot(session, socket.id, 'game-start');
       } catch {
         socket.data.roomCode = null;
       }
@@ -480,20 +604,12 @@ export async function startServer({
         return;
       }
       try {
-        const room = rooms.createRoom({
-          id: socket.id,
-          name: safeName(source.name),
-          rolePreference: safeRole(source.rolePreference),
-        });
         const previousCode = socket.data.roomCode;
-        if (previousCode) {
-          socket.leave(previousCode);
-          finalizePlayerLeave(previousCode, socket.id);
-        }
+        if (previousCode) leaveCurrentRoom(socket);
+        const room = rooms.createRoom({ id: socket.id, name: safeName(source.name) });
         socket.data.roomCode = room.code;
         socket.join(room.code);
-        const publicRoom = clientRoom(room, socket.id);
-        safeAcknowledge(reply, { ok: true, room: publicRoom });
+        safeAcknowledge(reply, { ok: true, room: clientRoom(room, socket.id) });
         broadcastLobby(room);
       } catch (error) {
         safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
@@ -511,21 +627,15 @@ export async function startServer({
         return;
       }
       try {
-        const room = rooms.joinRoom(source.code, {
-          id: socket.id,
-          name: safeName(source.name),
-          rolePreference: safeRole(source.rolePreference),
-        });
-        cancelCountdownTimer(room.code);
         const previousCode = socket.data.roomCode;
-        if (previousCode && previousCode !== room.code) {
-          socket.leave(previousCode);
-          finalizePlayerLeave(previousCode, socket.id);
+        if (previousCode && previousCode !== String(source.code ?? '').trim().toUpperCase()) {
+          leaveCurrentRoom(socket);
         }
+        const room = rooms.joinRoom(source.code, { id: socket.id, name: safeName(source.name) });
+        cancelCountdownTimer(room.code);
         socket.data.roomCode = room.code;
         socket.join(room.code);
-        const publicRoom = clientRoom(room, socket.id);
-        safeAcknowledge(reply, { ok: true, room: publicRoom });
+        safeAcknowledge(reply, { ok: true, room: clientRoom(room, socket.id) });
         broadcastLobby(room);
       } catch (error) {
         safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
@@ -534,16 +644,35 @@ export async function startServer({
 
     socket.on('update-preparation', (payload = {}, acknowledge) => {
       const reply = typeof payload === 'function' ? payload : acknowledge;
-      if (!withinRateLimit(socket, 'room', 12, 10000)) {
-        safeAcknowledge(reply, { ok: false, error: '요청이 너무 빠릅니다. 잠시 후 다시 시도해 주세요.' });
+      if (!withinRateLimit(socket, 'preparation', 30, 10000)) {
+        safeAcknowledge(reply, { ok: false, error: '준비 변경이 너무 빠릅니다.' });
         return;
       }
       try {
         const code = socket.data.roomCode;
         const room = rooms.updatePreparation(code, socket.id, payload);
         cancelCountdownTimer(code);
-        const publicRoom = clientRoom(room, socket.id);
-        safeAcknowledge(reply, { ok: true, room: publicRoom });
+        safeAcknowledge(reply, { ok: true, room: clientRoom(room, socket.id) });
+        broadcastLobby(room);
+      } catch (error) {
+        safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
+      }
+    });
+
+    socket.on('reserve-robe', (payload = {}, acknowledge) => {
+      const reply = typeof payload === 'function' ? payload : acknowledge;
+      const source = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? payload
+        : {};
+      if (!withinRateLimit(socket, 'preparation', 30, 10000)) {
+        safeAcknowledge(reply, { ok: false, error: '로브 구매가 너무 빠릅니다.' });
+        return;
+      }
+      try {
+        const code = socket.data.roomCode;
+        const room = rooms.reserveRobe(code, socket.id, source.robeId);
+        cancelCountdownTimer(code);
+        safeAcknowledge(reply, { ok: true, room: clientRoom(room, socket.id) });
         broadcastLobby(room);
       } catch (error) {
         safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
@@ -555,8 +684,8 @@ export async function startServer({
       const source = payload && typeof payload === 'object' && !Array.isArray(payload)
         ? payload
         : {};
-      if (!withinRateLimit(socket, 'room', 12, 10000)) {
-        safeAcknowledge(reply, { ok: false, error: '요청이 너무 빠릅니다. 잠시 후 다시 시도해 주세요.' });
+      if (!withinRateLimit(socket, 'preparation', 30, 10000)) {
+        safeAcknowledge(reply, { ok: false, error: '준비 변경이 너무 빠릅니다.' });
         return;
       }
       if (typeof source.ready !== 'boolean') {
@@ -575,36 +704,198 @@ export async function startServer({
       }
     });
 
-    socket.on('start-game', (payload = {}, acknowledge) => {
-      const reply = typeof payload === 'function' ? payload : acknowledge;
-      safeAcknowledge(reply, {
+    socket.on('start-game', (_payload = {}, acknowledge) => {
+      safeAcknowledge(acknowledge, {
         ok: false,
-        error: '모든 플레이어가 준비 완료하면 경기가 자동으로 시작됩니다.',
+        error: '두 플레이어가 준비를 완료하면 자동으로 시작합니다.',
       });
     });
 
     socket.on('input', (payload = {}) => {
-      if (!withinRateLimit(socket, 'input', 120, 1000)) return;
-      const session = sessions.get(socket.data.roomCode);
-      if (!session || session.state.phase !== 'playing') return;
-      const player = session.state.players.find(({ id }) => id === socket.id);
-      if (!player || player.isBot) return;
+      const session = sessionFor(socket);
+      if (!session || session.state.status !== 'playing') return;
+      if (!withinRateLimit(socket, 'input', 100, 1000)) return;
       session.inputs[socket.id] = sanitizeInput(payload);
     });
 
+    socket.on('start-cast', (payload = {}, acknowledge) => {
+      const reply = typeof payload === 'function' ? payload : acknowledge;
+      const source = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? payload
+        : {};
+      if (!withinRateLimit(socket, 'actions', 60, 10000)) {
+        safeAcknowledge(reply, { ok: false, error: '행동 요청이 너무 빠릅니다.' });
+        return;
+      }
+      try {
+        const session = sessionFor(socket);
+        const player = activePlayer(session, socket);
+        if (!session || !player || session.state.status !== 'playing') throw new Error('진행 중인 결투가 없습니다.');
+        if (session.typing.has(socket.id) || player.state !== 'mobile') throw new Error('지금은 새 영창을 시작할 수 없습니다.');
+        const slot = Number(source.slot);
+        if (!Number.isInteger(slot) || slot < 0 || slot >= 5) throw new Error('주문 슬롯이 올바르지 않습니다.');
+        const spell = session.loadouts.get(socket.id)?.[slot];
+        if (!spell) throw new Error('해당 슬롯에 주문이 없습니다.');
+        if (player.mana < spell.manaCost) throw new Error('마나가 부족합니다.');
+        transitionImmediately(session, socket.id, { castSpellId: spell.id });
+        if (player.state !== 'casting') throw new Error('영창을 시작하지 못했습니다.');
+        const typing = startSpellTyping(spell);
+        session.typing.set(socket.id, typing);
+        resetTypingPacing(session, socket.id);
+        const response = publicTyping(typing);
+        io.to(socket.id).emit('typing-state', {
+          ...response, sessionId: session.id, roomCode: session.code,
+        });
+        safeAcknowledge(reply, { ok: true, typing: response });
+      } catch (error) {
+        safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
+      }
+    });
+
+    socket.on('start-meditation', (payload = {}, acknowledge) => {
+      const reply = typeof payload === 'function' ? payload : acknowledge;
+      if (!withinRateLimit(socket, 'actions', 60, 10000)) {
+        safeAcknowledge(reply, { ok: false, error: '행동 요청이 너무 빠릅니다.' });
+        return;
+      }
+      try {
+        const session = sessionFor(socket);
+        const player = activePlayer(session, socket);
+        if (!session || !player || session.state.status !== 'playing') throw new Error('진행 중인 결투가 없습니다.');
+        if (session.typing.has(socket.id) || player.state !== 'mobile') throw new Error('지금은 명상을 시작할 수 없습니다.');
+        if (player.meditationCooldown > 0) throw new Error('명상 쿨타임이 남아 있습니다.');
+        transitionImmediately(session, socket.id, { meditate: true });
+        if (player.state !== 'meditating') throw new Error('명상을 시작하지 못했습니다.');
+        const typing = startMeditationTyping({
+          offset: session.meditationOffsets.get(socket.id) ?? 0,
+        });
+        session.typing.set(socket.id, typing);
+        resetTypingPacing(session, socket.id);
+        const response = publicTyping(typing);
+        io.to(socket.id).emit('typing-state', {
+          ...response, sessionId: session.id, roomCode: session.code,
+        });
+        safeAcknowledge(reply, { ok: true, typing: response });
+      } catch (error) {
+        safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
+      }
+    });
+
+    socket.on('typing-commit', (payload = {}, acknowledge) => {
+      const reply = typeof payload === 'function' ? payload : acknowledge;
+      if (!withinRateLimit(socket, 'typing', 240, 10000)) {
+        safeAcknowledge(reply, { ok: false, error: '입력 속도 제한을 초과했습니다.' });
+        return;
+      }
+      try {
+        const session = sessionFor(socket);
+        const typing = session?.typing.get(socket.id);
+        if (!session || !typing) throw new Error('활성화된 영창 또는 명상이 없습니다.');
+        if (!consumeTypingToken(session, socket.id)) {
+          throw new Error('타자 입력 속도가 너무 빠릅니다. 잠시 후 계속 입력해 주세요.');
+        }
+        const result = commitTyping(typing, payload);
+        if (!result.ok) throw new Error(result.error.message);
+        if (result.manaGained === 1) applyMeditationMana(session.state, socket.id, 1);
+
+        if (typing.kind === 'spell' && result.completed) {
+          const cast = completeDuelCast(session.state, socket.id, typing.spellId);
+          session.typing.delete(socket.id);
+          session.typingPacing.delete(socket.id);
+          if (!cast.ok) throw new Error('마법 발동 조건이 더 이상 유효하지 않습니다.');
+          safeAcknowledge(reply, {
+            ok: true,
+            completed: true,
+            reset: false,
+            manaGained: 0,
+            typing: null,
+          });
+          io.to(socket.id).emit('typing-ended', {
+            reason: 'completed', sessionId: session.id, roomCode: session.code,
+          });
+          return;
+        }
+
+        if (typing.kind === 'meditation' && result.ended) {
+          session.meditationOffsets.set(socket.id, result.resumeOffset ?? 0);
+          failDuelMeditation(session.state, socket.id, MEDITATION_COOLDOWN_MS / 1000);
+          session.typing.delete(socket.id);
+          session.typingPacing.delete(socket.id);
+          safeAcknowledge(reply, {
+            ok: true,
+            ended: true,
+            reason: 'mistake',
+            manaGained: result.manaGained,
+            cooldownMs: MEDITATION_COOLDOWN_MS,
+            typing: null,
+          });
+          io.to(socket.id).emit('typing-ended', {
+            reason: 'mistake', sessionId: session.id, roomCode: session.code,
+          });
+          return;
+        }
+
+        session.typing.set(socket.id, result.state);
+        const response = publicTyping(result.state);
+        safeAcknowledge(reply, {
+          ok: true,
+          completed: false,
+          ended: false,
+          reset: result.reset,
+          manaGained: result.manaGained,
+          typing: response,
+        });
+        io.to(socket.id).emit('typing-state', {
+          ...response, sessionId: session.id, roomCode: session.code,
+        });
+      } catch (error) {
+        safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
+      }
+    });
+
+    socket.on('typing-cancel', (payload = {}, acknowledge) => {
+      const reply = typeof payload === 'function' ? payload : acknowledge;
+      const source = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? payload
+        : {};
+      if (!withinRateLimit(socket, 'actions', 60, 10000)) {
+        safeAcknowledge(reply, { ok: false, error: '행동 요청이 너무 빠릅니다.' });
+        return;
+      }
+      try {
+        const session = sessionFor(socket);
+        const typing = session?.typing.get(socket.id);
+        if (!session || !typing) throw new Error('취소할 영창 또는 명상이 없습니다.');
+        if (String(source.typingId ?? '') !== typing.typingId) {
+          throw new Error('현재 타자 세션과 일치하지 않는 취소 요청입니다.');
+        }
+        const cancelled = cancelTyping(typing);
+        if (typing.kind === 'meditation' && Number.isSafeInteger(cancelled.resumeOffset)) {
+          session.meditationOffsets.set(socket.id, cancelled.resumeOffset);
+        }
+        session.typing.delete(socket.id);
+        session.typingPacing.delete(socket.id);
+        transitionImmediately(session, socket.id, { cancel: true });
+        safeAcknowledge(reply, { ok: true });
+        io.to(socket.id).emit('typing-ended', {
+          reason: 'cancelled', sessionId: session.id, roomCode: session.code,
+        });
+      } catch (error) {
+        safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
+      }
+    });
+
     socket.on('leave-room', () => leaveCurrentRoom(socket));
+
     socket.on('disconnect', () => {
       const code = socket.data.roomCode;
       if (!code) return;
-      const room = rooms.getRoom(code);
-      if (room && room.phase !== 'playing') {
-        try {
-          rooms.setConnected(code, socket.id, false);
-          cancelCountdownTimer(code);
-          broadcastLobby(room);
-        } catch {
-          // The player may already have left during the disconnect boundary.
-        }
+      try {
+        const room = rooms.setConnected(code, socket.id, false);
+        cancelCountdownTimer(code);
+        broadcastLobby(room);
+      } catch {
+        return;
       }
       const timer = setTimeout(() => {
         pendingDisconnects.delete(socket.id);
@@ -615,63 +906,68 @@ export async function startServer({
     });
   });
 
-  const gameLoop = setInterval(() => {
+  const tickTimer = setInterval(() => {
     const now = Date.now();
-    for (const session of [...sessions.values()]) {
-      if (session.state.phase === 'playing') {
-        stepSimulation(session.state, session.inputs, tickSeconds);
-        dispatchSimulationEvents(session);
+    for (const [code, session] of sessions) {
+      if (session.state.status === 'playing') {
+        stepDuelSimulation(session.state, session.inputs, tickSeconds);
+        clearInterruptedTyping(session);
         sendSessionSnapshots(session);
-        if (session.state.phase === 'finished') {
+        if (session.state.status === 'finished') {
           session.finishedAt = now;
           session.resultSent = true;
         }
-      } else if (!session.resultSent) {
+        continue;
+      }
+      if (!session.resultSent) {
         sendSessionSnapshots(session);
-        session.finishedAt = now;
         session.resultSent = true;
+        session.finishedAt = now;
       }
       if (session.finishedAt && now - session.finishedAt >= safeFinishedSessionTtlMs) {
-        destroyRoom(session.code);
+        destroyRoom(code);
       }
     }
   }, 1000 / safeTickRate);
-  gameLoop.unref?.();
+  tickTimer.unref?.();
 
   await new Promise((resolve, reject) => {
     httpServer.once('error', reject);
     httpServer.listen(port, host, resolve);
   });
-
   const address = httpServer.address();
   const actualPort = typeof address === 'object' && address ? address.port : port;
+
+  let closing = null;
   return {
-    port: actualPort,
     host,
+    port: actualPort,
     io,
     httpServer,
     rooms,
     sessions,
     async close() {
-      clearInterval(gameLoop);
-      for (const pending of pendingDisconnects.values()) clearTimeout(pending.timer);
-      pendingDisconnects.clear();
-      for (const pending of countdownTimers.values()) clearTimeout(pending.timer);
-      countdownTimers.clear();
-      roomIpRateLimiter.clear();
-      await new Promise((resolve) => io.close(resolve));
-      if (httpServer.listening) {
-        await new Promise((resolve) => httpServer.close(resolve));
-      }
+      if (closing) return closing;
+      closing = (async () => {
+        clearInterval(tickTimer);
+        for (const { timer } of countdownTimers.values()) clearTimeout(timer);
+        for (const { timer } of pendingDisconnects.values()) clearTimeout(timer);
+        countdownTimers.clear();
+        pendingDisconnects.clear();
+        await new Promise((resolve) => io.close(resolve));
+        if (httpServer.listening) {
+          await new Promise((resolve) => httpServer.close(resolve));
+        }
+      })();
+      return closing;
     },
   };
 }
 
-const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
-if (invokedPath === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const runtime = await startServer({
     port: Number(process.env.PORT) || 3000,
     host: process.env.HOST || '127.0.0.1',
   });
-  console.log(`야간자율학습 서버: http://${runtime.host}:${runtime.port}`);
+  console.log(`타자 마법 결투 서버: http://${runtime.host}:${runtime.port}`);
 }

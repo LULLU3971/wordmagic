@@ -1,21 +1,21 @@
-import {
-  createBotLoadout,
-  defaultLoadoutForRole,
-  validateLoadout,
-} from '../shared/loadouts.js';
+import { randomInt } from 'node:crypto';
 
-const ROOM_CAPACITY = 5;
-const STUDENT_CAPACITY = 4;
-const TEACHER_CAPACITY = 1;
+import {
+  ROBE_CATALOG,
+  getRobeById,
+  validateSpellLoadout,
+} from '../shared/spell-system.js';
+
+const ROOM_CAPACITY = 2;
+const COUNTDOWN_MS = 3000;
 const CODE_LENGTH = 6;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_CODE_ATTEMPTS = 100;
-const ROLES = new Set(['student', 'teacher']);
 
 function defaultCodeGenerator() {
   let code = '';
   for (let index = 0; index < CODE_LENGTH; index += 1) {
-    const characterIndex = Math.floor(Math.random() * CODE_ALPHABET.length);
+    const characterIndex = randomInt(CODE_ALPHABET.length);
     code += CODE_ALPHABET[characterIndex];
   }
   return code;
@@ -25,66 +25,43 @@ function normalizeCode(code) {
   return typeof code === 'string' ? code.trim().toUpperCase() : '';
 }
 
-function normalizePreference(preference) {
-  return typeof preference === 'string' ? preference.trim().toLowerCase() : '';
-}
-
-function initialRole(preference) {
-  return normalizePreference(preference) === 'teacher' ? 'teacher' : 'student';
-}
-
 function validatePlayer(player) {
   if (!player || typeof player !== 'object' || !String(player.id ?? '').trim()) {
     throw new TypeError('플레이어 ID가 필요합니다. (player id required)');
   }
 }
 
-function normalizeLoadout(selection) {
-  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) {
-    throw new TypeError('준비 정보를 확인해 주세요. (invalid loadout)');
-  }
-  const role = normalizePreference(selection.role);
-  if (!ROLES.has(role)) throw new Error('역할을 선택해 주세요. (invalid role)');
-
-  const candidate = {
-    role,
-    characterId: typeof selection.characterId === 'string' ? selection.characterId : '',
-    itemId: typeof selection.itemId === 'string' || selection.itemId === null
-      ? selection.itemId
-      : '',
-    perkIds: Array.isArray(selection.perkIds) ? [...selection.perkIds] : [],
-  };
-  if (candidate.perkIds.length > 3) throw new Error('퍽은 최대 3개까지 장착할 수 있습니다. (too many perks)');
-
-  const result = validateLoadout(candidate);
-  if (result === false || result?.valid === false || result?.ok === false) {
-    const detail = result?.errors?.[0]?.message ?? result?.error;
-    throw new Error(detail ?? '캐릭터·아이템·퍽 조합이 올바르지 않습니다. (invalid loadout)');
-  }
-  const normalized = result?.value ?? candidate;
-  return {
-    role: normalized.role ?? candidate.role,
-    characterId: normalized.characterId ?? candidate.characterId,
-    itemId: normalized.itemId ?? candidate.itemId,
-    perkIds: [...(normalized.perkIds ?? candidate.perkIds)],
-  };
+function cloneSpell(spell) {
+  return { ...spell };
 }
 
-function defaultPreparation(role) {
-  return normalizeLoadout({ role, ...defaultLoadoutForRole(role) });
+function normalizeSpellSelection(selection) {
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) {
+    throw new TypeError('마법 장착 정보를 확인해 주세요. (invalid spell loadout)');
+  }
+
+  const result = validateSpellLoadout(selection.spells);
+  if (!result?.ok) {
+    const detail = result?.errors?.[0]?.message;
+    throw new Error(detail ?? '마법 장착 구성이 올바르지 않습니다. (invalid spell loadout)');
+  }
+  return result.value.map(cloneSpell);
 }
 
 function humanPlayer(player) {
   validatePlayer(player);
-  const role = initialRole(player.rolePreference);
   return {
-    ...player,
     id: String(player.id),
-    isBot: false,
-    ...defaultPreparation(role),
+    name: typeof player.name === 'string' ? player.name : '',
+    spells: [],
+    robeId: null,
     ready: false,
     connected: true,
   };
+}
+
+function createRobeStock() {
+  return ROBE_CATALOG.map(({ id }) => ({ id, reservedBy: null }));
 }
 
 export class RoomManager {
@@ -94,7 +71,6 @@ export class RoomManager {
     }
     this.codeGenerator = codeGenerator;
     this.rooms = new Map();
-    this.botSequence = 0;
   }
 
   createRoom(host) {
@@ -104,6 +80,7 @@ export class RoomManager {
       code,
       hostId: player.id,
       players: [player],
+      robeStock: createRobeStock(),
       phase: 'preparing',
       started: false,
       countdownEndsAt: null,
@@ -123,8 +100,12 @@ export class RoomManager {
 
   joinRoom(code, joiningPlayer) {
     const room = this.#requireRoom(code);
-    if (room.phase === 'playing') throw new Error('이미 시작된 방입니다. (room already started)');
-    if (room.players.length >= ROOM_CAPACITY) throw new Error('방 정원이 가득 찼습니다. (room full)');
+    if (room.phase === 'playing') {
+      throw new Error('이미 시작한 방입니다. (room already started)');
+    }
+    if (room.players.length >= ROOM_CAPACITY) {
+      throw new Error('방 정원이 가득 찼습니다. (room full)');
+    }
 
     const player = humanPlayer(joiningPlayer);
     if (room.players.some(({ id }) => id === player.id)) {
@@ -139,18 +120,41 @@ export class RoomManager {
   updatePreparation(code, playerId, selection) {
     const room = this.#requireRoom(code);
     this.#assertPreparing(room);
-    const player = this.#requireHumanPlayer(room, playerId);
-    const loadout = normalizeLoadout(selection);
+    const player = this.#requirePlayer(room, playerId);
+    const spells = normalizeSpellSelection(selection);
 
     this.#cancelCountdown(room);
-    Object.assign(player, loadout, { ready: false });
+    player.spells = spells;
+    player.ready = false;
+    return room;
+  }
+
+  reserveRobe(code, playerId, robeId) {
+    const room = this.#requireRoom(code);
+    this.#assertPreparing(room);
+    const player = this.#requirePlayer(room, playerId);
+    const robe = getRobeById(robeId);
+    if (!robe) throw new Error('존재하지 않는 로브입니다. (invalid robe)');
+
+    const targetStock = room.robeStock.find(({ id }) => id === robe.id);
+    if (!targetStock) throw new Error('상점에 없는 로브입니다. (robe unavailable)');
+    if (targetStock.reservedBy && targetStock.reservedBy !== player.id) {
+      throw new Error('이미 매진된 로브입니다. (robe reserved)');
+    }
+    if (player.robeId === robe.id && targetStock.reservedBy === player.id) return room;
+
+    this.#cancelCountdown(room);
+    this.#releaseRobe(room, player);
+    targetStock.reservedBy = player.id;
+    player.robeId = robe.id;
+    player.ready = false;
     return room;
   }
 
   setReady(code, playerId, ready = true) {
     const room = this.#requireRoom(code);
     this.#assertPreparing(room);
-    const player = this.#requireHumanPlayer(room, playerId);
+    const player = this.#requirePlayer(room, playerId);
     const nextReady = Boolean(ready);
 
     if (!nextReady) {
@@ -159,51 +163,44 @@ export class RoomManager {
       return room;
     }
 
-    normalizeLoadout(player);
-    const otherReady = room.players.filter((candidate) => (
-      !candidate.isBot && candidate.connected && candidate.ready && candidate.id !== player.id
-    ));
-    const roleCount = otherReady.filter(({ role }) => role === player.role).length + 1;
-    if (player.role === 'teacher' && roleCount > TEACHER_CAPACITY) {
-      throw new Error('선생님 역할은 한 명만 준비할 수 있습니다. (teacher role full)');
-    }
-    if (player.role === 'student' && roleCount > STUDENT_CAPACITY) {
-      throw new Error('학생 역할은 네 명만 준비할 수 있습니다. (student role full)');
-    }
-
+    this.#assertCompletePreparation(room, player);
     player.ready = true;
     return room;
   }
 
   setConnected(code, playerId, connected) {
     const room = this.#requireRoom(code);
-    const player = this.#requireHumanPlayer(room, playerId);
+    const player = this.#requirePlayer(room, playerId);
     const nextConnected = Boolean(connected);
-    if (player.connected !== nextConnected && room.phase !== 'playing') {
-      this.#cancelCountdown(room);
-      player.ready = false;
-    }
+
+    if (player.connected === nextConnected) return room;
+    if (room.phase !== 'playing') this.#cancelCountdown(room);
     player.connected = nextConnected;
+    if (!nextConnected) {
+      player.ready = false;
+      this.#releaseRobe(room, player);
+    }
     return room;
   }
 
   allHumansReady(code) {
     const room = this.#requireRoom(code);
-    const humans = room.players.filter(({ isBot }) => !isBot);
-    if (humans.length === 0 || !humans.every(({ connected, ready }) => connected && ready)) {
-      return false;
-    }
-    const teachers = humans.filter(({ role }) => role === 'teacher').length;
-    const students = humans.filter(({ role }) => role === 'student').length;
-    return teachers <= TEACHER_CAPACITY && students <= STUDENT_CAPACITY;
+    return room.players.length === ROOM_CAPACITY
+      && room.players.every((player) => {
+        if (!player.connected || !player.ready) return false;
+        return this.#hasCompletePreparation(room, player);
+      });
   }
 
-  beginCountdown(code, { now = Date.now(), countdownMs = 3000 } = {}) {
+  beginCountdown(code, { now = Date.now(), countdownMs = COUNTDOWN_MS } = {}) {
     const room = this.#requireRoom(code);
-    if (room.phase !== 'preparing') throw new Error('이미 카운트다운 중입니다. (countdown active)');
-    if (!this.allHumansReady(room.code)) {
-      throw new Error('모든 플레이어가 준비 완료해야 합니다. (not all ready)');
+    if (room.phase !== 'preparing') {
+      throw new Error('이미 카운트다운 중입니다. (countdown active)');
     }
+    if (!this.allHumansReady(room.code)) {
+      throw new Error('두 명 모두 준비를 완료해야 합니다. (not all ready)');
+    }
+
     room.phase = 'countdown';
     room.countdownGeneration += 1;
     room.countdownEndsAt = Number(now) + Math.max(0, Number(countdownMs) || 0);
@@ -220,10 +217,6 @@ export class RoomManager {
       throw new Error('준비 상태가 변경되었습니다. (countdown cancelled)');
     }
 
-    const teacherCount = room.players.filter(({ role }) => role === 'teacher').length;
-    if (teacherCount === 0) room.players.push(this.#createBot(room, 'teacher'));
-    while (room.players.length < ROOM_CAPACITY) room.players.push(this.#createBot(room, 'student'));
-
     room.phase = 'playing';
     room.started = true;
     room.countdownEndsAt = null;
@@ -231,7 +224,7 @@ export class RoomManager {
   }
 
   startRoom() {
-    throw new Error('수동 경기 시작은 지원하지 않습니다. 모두 준비 완료해 주세요. (ready required)');
+    throw new Error('수동 게임 시작은 지원하지 않습니다. 모두 준비해 주세요. (ready required)');
   }
 
   leaveRoom(code, playerId) {
@@ -242,6 +235,7 @@ export class RoomManager {
     const playerIndex = room.players.findIndex(({ id }) => id === playerId);
     if (playerIndex === -1) return room;
     if (room.phase !== 'playing') this.#cancelCountdown(room);
+    this.#releaseRobe(room, room.players[playerIndex]);
     room.players.splice(playerIndex, 1);
     if (room.players.length === 0) {
       this.rooms.delete(normalizedCode);
@@ -252,13 +246,45 @@ export class RoomManager {
   }
 
   #assertPreparing(room) {
-    if (room.phase === 'playing') throw new Error('이미 시작된 방입니다. (already started)');
+    if (room.phase === 'playing') {
+      throw new Error('이미 시작한 방입니다. (already started)');
+    }
   }
 
-  #requireHumanPlayer(room, playerId) {
+  #requirePlayer(room, playerId) {
     const player = room.players.find(({ id }) => id === playerId);
-    if (!player || player.isBot) throw new Error('플레이어를 찾을 수 없습니다. (player not found)');
+    if (!player) throw new Error('플레이어를 찾을 수 없습니다. (player not found)');
     return player;
+  }
+
+  #hasCompletePreparation(room, player) {
+    if (!Array.isArray(player.spells) || player.spells.length < 1 || player.spells.length > 5) {
+      return false;
+    }
+    if (!getRobeById(player.robeId)) return false;
+    return room.robeStock.some(({ id, reservedBy }) => (
+      id === player.robeId && reservedBy === player.id
+    ));
+  }
+
+  #assertCompletePreparation(room, player) {
+    if (!Array.isArray(player.spells) || player.spells.length < 1 || player.spells.length > 5) {
+      throw new Error('마법을 한 개 이상 장착해 주세요. (spell loadout required)');
+    }
+    if (!getRobeById(player.robeId)) {
+      throw new Error('로브를 선택해 주세요. (robe required)');
+    }
+    const ownsReservation = room.robeStock.some(({ id, reservedBy }) => (
+      id === player.robeId && reservedBy === player.id
+    ));
+    if (!ownsReservation) throw new Error('로브 예약이 만료되었습니다. (robe reservation missing)');
+  }
+
+  #releaseRobe(room, player) {
+    if (!player.robeId) return;
+    const stock = room.robeStock.find(({ id }) => id === player.robeId);
+    if (stock?.reservedBy === player.id) stock.reservedBy = null;
+    player.robeId = null;
   }
 
   #cancelCountdown(room) {
@@ -280,24 +306,5 @@ export class RoomManager {
       if (code && !this.rooms.has(code)) return code;
     }
     throw new Error('고유한 방 코드를 만들 수 없습니다. (room code unavailable)');
-  }
-
-  #createBot(room, role) {
-    let id;
-    do {
-      this.botSequence += 1;
-      id = `bot-${room.code}-${this.botSequence}`;
-    } while (room.players.some((player) => player.id === id));
-
-    return {
-      id,
-      name: `AI ${room.players.length + 1}`,
-      rolePreference: role,
-      role,
-      isBot: true,
-      ...normalizeLoadout(createBotLoadout(role, this.botSequence)),
-      ready: true,
-      connected: true,
-    };
   }
 }

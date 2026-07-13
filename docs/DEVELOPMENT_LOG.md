@@ -205,3 +205,105 @@
 - 구현과 검증은 완료되었다.
 - Git은 `master`, 최초 커밋이 없는 상태이며 전체 프로젝트 파일이 untracked다.
 - Gate 2 사용자 승인 전이므로 아직 stage/commit하지 않았다.
+
+## 2026-07-13 11:22 - 명령어 없는 Windows 실행 흐름
+
+### 목표와 결정
+
+- 사용자 요청: 매번 명령 프롬프트에서 명령어를 입력하지 않고 게임을 실행한다.
+- Gate 1 승인: 2026-07-13 사용자 응답 `응`.
+- 프로젝트 최상단의 `게임 실행.cmd`를 더블클릭 진입점으로 사용한다.
+- 배치 파일은 Node/npm과 최초 의존성을 확인하고, 실제 서버 시작 및 브라우저 열기는 테스트 가능한 `scripts/launch-game.js`가 맡는다.
+- 브라우저는 서버가 수신을 시작한 뒤 열며 셸 문자열을 조합하지 않는다.
+
+### RED
+
+- 사용자 여정 9번과 `tests/windows-launcher.test.js`를 먼저 추가했다.
+- 명령: `node --test tests\windows-launcher.test.js`
+- 결과: 1 suite fail. `scripts/launch-game.js`가 없다는 `ERR_MODULE_NOT_FOUND`로 의도대로 실패했다.
+- Gate 2 이전에는 커밋하지 않는 변경 파이프라인 규칙에 따라 RED 체크포인트 커밋은 보류하고 증거를 이 로그에 남긴다.
+
+## 2026-07-13 16:00 - 사이드뷰 타자 마법 결투 전면 개편
+
+### 사용자 결정
+
+- 기존 학교 잠입/추격 게임 시스템을 전부 폐기한다.
+- 방 코드, 참가자 목록, 전원 준비 로비 흐름만 유지한다.
+- 사이드뷰 이동·점프·스킬과 타자 영창을 결합한 마법 결투를 만든다.
+- 약마법은 짧고 강한 마법일수록 길고 어려운 영창을 요구한다.
+- 주문 오타는 해당 영창을 처음부터 다시 시작한다.
+- 마나는 주문 성공 시 소비하고 명상 타자로 회복한다.
+- 명상은 정답 한 글자당 마나 1, 오타 시 종료와 5초 쿨타임이다.
+- 플레이어가 주문 이름, 속성과 영창을 만들고 쿠키에 저장·수정한다.
+- 최대 5개 주문을 장착한다.
+- 로브는 중앙 상점 선착순 단독 재고로 선택하고 색·문양으로 구분한다.
+- 준비 완료 후 3초 카운트다운을 거쳐 게임을 시작한다.
+
+### Gate 1과 작업 등급
+
+- 작업 등급: large. 로비 계약, 사용자 입력, 쿠키, 서버 시뮬레이션, 렌더러와 전 테스트를 교체한다.
+- 앞선 기획 기본값에 대한 사용자 수정과 `개발 시작해줘` 요청을 Gate 1 승인으로 기록한다.
+- 사용자 입력과 쿠키/동시 구매를 다루므로 구현 후 독립 보안 리뷰를 수행한다.
+- Gate 2 승인 전에는 커밋하지 않고 RED/GREEN 증거를 이 로그에 누적한다.
+
+### 구현 슬라이스
+
+1. 사용자 주문 등급·장비·타자/명상 순수 도메인.
+2. 2인 준비실과 원자적 로브 상점.
+3. 사이드뷰 물리와 서버 권위 전투.
+4. 쿠키 주문 제작/수정 UI와 영창 렌더링.
+5. Socket.IO 통합, 실제 브라우저 QA, 커버리지와 보안 검토.
+
+### 첫 RED 증거
+
+- 명령: `node --test tests\client-shell.test.js tests\spell-storage.test.js`
+- 결과: 7 tests, 0 pass, 7 fail. 기존 학교 UI 계약 불일치와 신규 `public/spell-storage.js` 부재로 의도대로 실패했다.
+- 사이드뷰 담당 명령: `node --test tests/duel-simulation.test.js`
+- 결과: 새 테스트가 실행된 뒤 신규 `shared/arena-data.js` 부재로 의도한 `ERR_MODULE_NOT_FOUND`가 발생했다.
+- Gate 2 이전 커밋 금지 규칙에 따라 RED 체크포인트는 로그로 보존한다.
+
+### 16:18 서버 통합 RED와 병렬 진행 결과
+
+- 클라이언트 화면·쿠키 저장 계약은 `node --test tests\\client-shell.test.js tests\\spell-storage.test.js`에서 10/10 GREEN이다.
+- 사이드뷰 물리·속성 전투는 전용 테스트 15/15, 캔버스 렌더러는 8/8 GREEN이다.
+- 새 서버 통합 규약을 먼저 작성했다. 방 생성·2인 입장·원자적 로브 구매·주문 비공개·3초 카운트다운·이동·영창 오타 초기화·명상 회복·서버 권한 피해가 대상이다.
+- RED 명령: `node --test tests\\server.integration.test.js tests\\game-loop.integration.test.js tests\\server-safety.test.js tests\\static-server.test.js`.
+- RED 결과: 4개 테스트 파일 모두 `shared/spell-system.js` 미구현으로 `ERR_MODULE_NOT_FOUND`. 구현 순서를 주문 도메인 → 로비 → 서버 통합으로 고정했다.
+- 보안 정책: 클라이언트가 보낸 `grade`, `damage`, `manaCost`, `visualScale`은 신뢰하지 않고 삭제한 뒤 영창문에서 서버가 다시 계산한다. 잘못된 영창·속성·길이는 거부한다.
+
+## 2026-07-14 08:32 - Gate 2 최종 브라우저 QA와 보안 검토
+
+### 실제 브라우저 QA
+
+- 로컬 서버 `http://127.0.0.1:3000`과 설치된 Microsoft Edge를 Playwright로 연결하고, 저장소와 세션이 분리된 두 브라우저 컨텍스트를 사용했다.
+- 방 생성→6자리 코드 입장→각자 주문 제작·자동 장착→서로 다른 로브 선점→전원 준비→3초 카운트다운→90초 결투→타임아웃 결과 화면까지 완료했다.
+- 이동·점프·대시 뒤 캔버스 프레임이 각각 바뀌었고, 주문 발동 후 상대 체력이 화염 지속 피해까지 포함해 100에서 77로 감소했다.
+- 한글 영창 `붉은 별빛이여 타올라라`를 `compositionstart`→조합 중 `input`→`compositionend`→확정 `input` 순서로 한 그래피미씩 입력했다. 중복 commit 없이 마나가 60에서 46으로 감소하고 영창 UI가 정상 종료됐다.
+- 주문 입력에서 첫 글자 성공 후 오타를 보내 진행도가 0과 첫 글자로 돌아가는 것을 확인했다.
+- 명상 첫 글자 성공으로 마나가 46에서 47로 회복됐고, 다음 오타 뒤 입력 UI가 닫히며 `명상 재정비 4.9초`가 표시됐다.
+- 375×667 viewport에서 document/body 폭은 모두 375였고, HUD·주문 슬롯·캔버스가 좌우 overflow 없이 보였다.
+- 시간 종료 뒤 두 브라우저에 각각 `결투 승리`와 `결투 패배`, 동일한 타임아웃 설명이 표시됐다.
+- 깨끗한 새 페이지에서 console warning/error, page error, 4xx/5xx 응답, failed request는 모두 0이었다.
+- QA 증거 이미지는 `qa-artifacts/typing-duel-mobile.png`, `qa-artifacts/typing-duel-result.png`에 남겼다.
+
+### 접근성과 성능
+
+- axe-core WCAG 2 A/AA 자동 검사에서 랜딩, 준비실, 경기 화면 모두 위반 0건이었다.
+- 자동 판정 보류 항목은 랜딩 1건, 준비실 1건, 경기 2건이었으며 캔버스와 색 대비를 포함한 시각 확인에서 차단 문제를 발견하지 못했다.
+- 키보드 Tab 순서는 `동작 줄이기` 체크박스에서 플레이어 이름 입력으로 이어졌고 두 요소 모두 화면에 보이는 포커스를 받았다.
+- 로컬 측정값은 LCP 116ms, CLS 0, 관측된 Event Timing 최대 96ms였다.
+
+### 보안 검토
+
+- 플레이어 이름과 주문 이름·영창에 `<img onerror>`와 `<svg onload>` 형태의 공격 문자열을 넣었다. 문자열은 텍스트로만 표시됐고 script 실행과 주입된 `img`/`svg` 노드는 0건이었다.
+- same-origin Socket.IO, CSP·프레임·MIME·권한 보안 헤더, 이벤트별 입력 검증과 속도 제한, viewer별 주문/로브 비공개, UUID 경기 세션 결속을 재검토했다.
+- Windows 실행기는 고정 명령과 인자 배열, `shell: false`, 숨김 분리 프로세스를 사용한다.
+- `npm audit --omit=dev`: 취약점 0건.
+- CRITICAL/HIGH 보안 이슈는 0건이다.
+
+### 최종 자동 검증
+
+- `npm test`: **97/97 통과**, fail/cancel/skip 0.
+- `npm run test:coverage`: line **81.53%**, branch **81.85%**, function **94.91%**.
+- `node --check`: `public`, `server`, `shared`, `scripts`의 모든 JavaScript 통과.
+- 다음 단계는 사용자에게 Gate 2 diff 요약과 제안 커밋 메시지를 제시하는 것이다. 승인 전에는 stage/commit하지 않는다.

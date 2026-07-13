@@ -3,231 +3,181 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#081416">
-    <title>야간자율학습</title>
+    <meta name="theme-color" content="#100d28">
+    <title>타자 마법 결투</title>
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <div class="ambient ambient--one" aria-hidden="true"></div>
-    <div class="ambient ambient--two" aria-hidden="true"></div>
+    <div class="aurora aurora--one" aria-hidden="true"></div>
+    <div class="aurora aurora--two" aria-hidden="true"></div>
 
     <main id="app">
       <section id="landing-screen" class="screen screen--landing" data-screen="landing">
         <header class="hero">
-          <p class="eyebrow"><span class="status-dot"></span> 23:47 · 본관 소등 이후</p>
-          <h1><span>야간</span><span>자율학습</span></h1>
-          <p class="hero__copy">아무도 없는 학교에서 시작된 비밀 활동.<br>당직 선생님의 발소리가 가까워지기 전에 빠져나가세요.</p>
+          <p class="eyebrow">REAL-TIME TYPING DUEL</p>
+          <h1><span>영창을</span><strong>완성하라</strong></h1>
+          <p>발판을 뛰어넘고 주문을 피하세요. 멈춰 선 단 한 번의 영창이 결투를 뒤집습니다.</p>
         </header>
 
-        <div class="entry-panel paper-card">
-          <div class="identity-row">
-            <div class="field-group field-group--grow">
-              <label for="player-name">이름</label>
-              <input id="player-name" maxlength="12" autocomplete="nickname" placeholder="이름을 입력하세요" value="야자생">
+        <section class="glass-card entry-card" aria-labelledby="entry-title">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">DUEL LOBBY</p>
+              <h2 id="entry-title">마도 결투장 입장</h2>
             </div>
-            <div class="field-group">
-              <label for="role-preference">희망 역할</label>
-              <select id="role-preference">
-                <option value="student">학생</option>
-                <option value="teacher">선생님</option>
-                <option value="any">무작위</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="entry-actions">
-            <form id="create-room-form" class="entry-action">
-              <span class="entry-action__number">01</span>
-              <div>
-                <h2>새 교실 열기</h2>
-                <p>친구를 초대하거나 빈자리를 봇으로 채웁니다.</p>
-              </div>
-              <button class="button button--primary" type="submit">방 만들기</button>
-            </form>
-
-            <div class="divider" aria-hidden="true"><span>또는</span></div>
-
-            <form id="join-room-form" class="entry-action">
-              <span class="entry-action__number">02</span>
-              <div class="field-group field-group--code">
-                <label for="room-code">초대 코드</label>
-                <input id="room-code" maxlength="6" inputmode="text" autocomplete="off" placeholder="ABC123">
-              </div>
-              <button class="button button--ghost" type="submit">방 입장</button>
-            </form>
-          </div>
-
-          <div class="entry-footer">
-            <button id="solo-start" class="text-button" type="button">혼자 연습 경기 시작 <span aria-hidden="true">→</span></button>
             <label class="motion-toggle" for="reduced-motion">
               <input id="reduced-motion" type="checkbox">
               <span>화면 동작 줄이기</span>
             </label>
           </div>
-          <p id="connection-status" class="connection-status" role="status">서버에 연결하는 중…</p>
-        </div>
 
-        <aside class="rules-strip" aria-label="기본 조작 안내">
-          <span><kbd>WASD</kbd> 이동</span>
-          <span><kbd>Shift</kbd> 달리기</span>
-          <span><kbd>E</kbd> 상호작용</span>
-          <span><kbd>Q</kbd> 아이템 사용</span>
-          <span><kbd>Space</kbd> 붙잡기</span>
+          <div class="field-group">
+            <label for="player-name">마도사 이름</label>
+            <input id="player-name" maxlength="12" autocomplete="nickname" value="견습 마도사">
+          </div>
+
+          <div class="entry-actions">
+            <form id="create-room-form" class="entry-action">
+              <div><span class="step-number">01</span><h3>새 결투장 열기</h3><p>초대 코드를 만들고 상대를 기다립니다.</p></div>
+              <button class="button button--primary" type="submit">방 만들기</button>
+            </form>
+            <form id="join-room-form" class="entry-action">
+              <div class="field-group field-group--code">
+                <label for="room-code">초대 코드</label>
+                <input id="room-code" maxlength="6" autocomplete="off" placeholder="ARC123">
+              </div>
+              <button class="button button--ghost" type="submit">방 입장</button>
+            </form>
+          </div>
+          <p id="connection-status" class="status-line" role="status">마력 회선을 연결하는 중…</p>
+        </section>
+
+        <aside class="control-strip" aria-label="기본 조작">
+          <span><kbd>A D</kbd> 이동</span><span><kbd>Space</kbd> 점프</span>
+          <span><kbd>Shift</kbd> 대시</span><span><kbd>1~5</kbd> 영창</span><span><kbd>R</kbd> 명상</span>
         </aside>
       </section>
 
       <section id="lobby-screen" class="screen screen--lobby" data-screen="lobby" hidden>
         <header class="lobby-header">
           <button id="leave-room" class="icon-button" type="button" aria-label="방 나가기">←</button>
-          <div>
-            <p class="eyebrow">작전 준비실</p>
-            <h2>모두 준비됐나요?</h2>
-          </div>
+          <div><p class="eyebrow">ARCANE ATELIER</p><h2>영창 공방</h2></div>
           <div class="room-code-card">
-            <span>초대 코드</span>
-            <strong id="lobby-room-code">------</strong>
+            <span>초대 코드</span><strong id="lobby-room-code">------</strong>
             <button id="copy-room-code" type="button">복사</button>
           </div>
         </header>
 
-        <div class="lobby-layout">
-          <section class="paper-card roster-card">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">접속 인원</p>
-                <h3>출석부</h3>
-              </div>
-              <span id="player-count" class="count-badge">0 / 5</span>
-            </div>
+        <div class="lobby-grid">
+          <aside class="glass-card roster-card">
+            <div class="card-heading"><div><p class="eyebrow">DUELISTS</p><h3>참가 마도사</h3></div><span id="player-count" class="badge">0 / 2</span></div>
             <ol id="player-list" class="player-list"></ol>
+            <div class="ready-panel">
+              <span id="ready-state" class="ready-state" data-ready="false">준비 전</span>
+              <button id="ready-toggle" class="button button--primary" type="button">준비 완료</button>
+              <p id="countdown-status" class="countdown-status" aria-live="assertive">두 마도사가 모두 준비하면 3초 뒤 시작합니다.</p>
+            </div>
+          </aside>
+
+          <section id="spell-workshop" class="glass-card workshop-card">
+            <div class="card-heading">
+              <div><p class="eyebrow">SPELL FORGE</p><h3>나만의 마법 제작</h3></div>
+              <span id="equipped-spell-count" class="badge">0 / 5</span>
+            </div>
+
+            <form id="spell-editor-form">
+              <input id="spell-edit-id" type="hidden">
+              <div class="form-row">
+                <div class="field-group">
+                  <label for="spell-name">마법 이름</label>
+                  <input id="spell-name" maxlength="24" required placeholder="예: 진홍의 파동">
+                </div>
+                <div class="field-group">
+                  <label for="spell-element">속성</label>
+                  <select id="spell-element" required>
+                    <option value="fire">화염</option><option value="water">물</option>
+                    <option value="wind">바람</option><option value="earth">대지</option>
+                    <option value="lightning">번개</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-group">
+                <label for="spell-incantation">영창문</label>
+                <textarea id="spell-incantation" maxlength="120" rows="3" required placeholder="짧으면 빠르고 약하게, 길고 다채로우면 강하고 화려하게 발동합니다."></textarea>
+              </div>
+              <div id="spell-grade-preview" class="grade-preview" aria-live="polite">영창을 입력하면 서버 기준 예상 등급을 보여드립니다.</div>
+              <div class="form-actions">
+                <button class="button button--primary" type="submit">쿠키에 주문 저장</button>
+                <button id="cancel-spell-edit" class="button button--ghost" type="button" hidden>수정 취소</button>
+              </div>
+              <p class="cookie-note">주문은 이 브라우저의 쿠키에 저장됩니다. 쿠키 삭제 또는 다른 기기에서는 복원되지 않습니다.</p>
+            </form>
+
+            <div class="saved-spells-heading"><h4>저장된 주문</h4><span>클릭해 최대 5개 장착</span></div>
+            <div id="saved-spell-list" class="saved-spell-list" aria-live="polite"></div>
           </section>
 
-          <form id="preparation-form" class="preparation-card" aria-labelledby="preparation-title">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">나의 준비</p>
-                <h3 id="preparation-title">배역과 장비</h3>
-              </div>
-              <span id="ready-state" class="ready-state" data-ready="false">준비 전</span>
-            </div>
-
-            <div class="preparation-grid">
-              <div class="field-group">
-                <label for="preparation-role">역할</label>
-                <select id="preparation-role" name="role">
-                  <option value="student">학생</option>
-                  <option value="teacher">선생님</option>
-                </select>
-              </div>
-              <div class="field-group">
-                <label for="preparation-character">캐릭터</label>
-                <select id="preparation-character" name="characterId"></select>
-              </div>
-              <div class="field-group preparation-grid__wide">
-                <label for="preparation-item">아이템</label>
-                <select id="preparation-item" name="itemId"></select>
-              </div>
-            </div>
-
-            <p id="selection-description" class="selection-description">캐릭터와 장비를 선택하세요.</p>
-            <fieldset id="preparation-perks" class="perk-picker">
-              <legend>장착 퍽 <span id="perk-count">0 / 3</span></legend>
-              <div id="perk-options" class="perk-options"></div>
-            </fieldset>
-
-            <button id="ready-toggle" class="button button--primary button--wide" type="submit">준비 완료</button>
-            <p id="countdown-status" class="countdown-status" role="status" aria-live="assertive">모두 준비하면 자동으로 시작합니다.</p>
-          </form>
-
-          <aside class="briefing-card">
-            <div class="briefing-card__tape" aria-hidden="true"></div>
-            <p class="eyebrow">오늘의 활동</p>
-            <h3>학교 본관 탈출</h3>
-            <ul>
-              <li>야간 활동 미션 6개 중 4개 완료</li>
-              <li>당직 선생님의 시야 피하기</li>
-              <li>생각하는 의자에 앉은 친구 구출</li>
-              <li>열린 출입구로 최소 1명 탈출</li>
-            </ul>
-            <p class="briefing-note">부족한 인원은 봇이 채워집니다.</p>
-          </aside>
+          <section id="robe-shop" class="glass-card robe-shop">
+            <div class="shop-sign"><span>중앙 상점</span><strong>ROBE &amp; RELIC</strong><small>선착순 단독 재고 · 선택된 로브는 매진</small></div>
+            <div id="robe-stock" class="robe-stock"></div>
+            <p id="robe-shop-status" class="status-line" aria-live="polite">로브는 색과 고유 문양으로 구분됩니다.</p>
+          </section>
         </div>
       </section>
 
       <section id="game-screen" class="screen screen--game" data-screen="game" hidden>
-        <canvas id="game-canvas" tabindex="0" aria-label="야간자율학습 게임 화면"></canvas>
+        <div class="arena-shell">
+          <canvas id="game-canvas" width="1280" height="720" tabindex="0" aria-label="사이드뷰 타자 마법 결투 화면"></canvas>
+          <div id="game-countdown" class="game-countdown" aria-live="assertive" hidden>3</div>
 
-        <div id="game-hud" class="game-hud">
-          <div class="hud-block hud-block--time">
-            <span>소등 종료까지</span>
-            <strong id="game-timer">12:00</strong>
+          <div id="incantation-bubble" class="incantation-bubble" hidden>
+            <div class="incantation-meta"><span id="cast-spell-name">영창</span><b id="cast-grade">약</b></div>
+            <p><span id="typed-text"></span><mark id="current-character"></mark><span id="remaining-text"></span></p>
           </div>
-          <div class="hud-block hud-block--mission">
-            <span>야간 활동</span>
-            <strong id="mission-count">0 / 4</strong>
-            <div class="progress-track"><i id="mission-progress"></i></div>
+          <div id="opponent-cast" class="opponent-cast" hidden><span id="opponent-cast-label">상대 영창</span><i></i></div>
+
+          <div class="duel-hud">
+            <section id="self-hud" class="fighter-hud fighter-hud--self">
+              <div><span id="self-name">나</span><strong id="health-value">100</strong></div>
+              <div class="meter meter--health"><i id="health-bar"></i></div>
+              <div class="meter-row"><span>마나</span><b id="mana-value">60 / 100</b></div>
+              <div class="meter meter--mana"><i id="mana-bar"></i></div>
+            </section>
+            <strong id="round-timer" class="round-timer">01:30</strong>
+            <section id="opponent-hud" class="fighter-hud fighter-hud--opponent">
+              <div><span id="opponent-name">상대</span><strong id="opponent-health-value">100</strong></div>
+              <div class="meter meter--health"><i id="opponent-health-bar"></i></div>
+            </section>
           </div>
-          <div class="hud-block hud-block--role">
-            <span id="role-label">학생</span>
-            <strong id="player-label">야자생</strong>
-            <small>상태 <b id="health-label">정상</b> · 기력 <b id="stamina-value">100%</b></small>
-          </div>
+
+          <div id="spell-slots" class="spell-slots" aria-label="장착 주문"></div>
+          <div id="meditation-status" class="meditation-status" role="status">명상 준비 · <kbd>R</kbd></div>
+          <div id="toast-region" class="toast-region" aria-live="polite"></div>
         </div>
 
-        <aside id="survivor-panel" class="survivor-panel" aria-label="학생 상태"></aside>
-        <div id="objective-marker" class="objective-marker" aria-hidden="true"></div>
-        <div id="item-prompt" class="item-prompt" hidden>
-          <kbd id="item-key">Q</kbd><span id="item-label">아이템 사용</span><strong id="item-charges">0회</strong>
-          <div
-            id="item-progressbar"
-            class="item-use-progress"
-            role="progressbar"
-            aria-label="아이템 사용 진행률"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-valuenow="0"
-            hidden
-          ><i id="item-progress"></i></div>
-        </div>
-        <div id="interaction-prompt" class="interaction-prompt" hidden>
-          <kbd>E</kbd><span id="interaction-label">상호작용</span>
-          <div
-            id="interaction-progressbar"
-            class="interaction-progress"
-            role="progressbar"
-            aria-label="상호작용 진행률"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-valuenow="0"
-          ><i id="interaction-progress"></i></div>
-        </div>
-        <div id="toast-region" class="toast-region" aria-live="polite"></div>
-
-        <div id="threat-edge" class="threat-edge" aria-hidden="true"></div>
-        <div id="detected-alert" class="detected-alert" aria-live="assertive" hidden>
-          <span>!</span> 감시선에 노출됨
-        </div>
+        <textarea
+          id="typing-input"
+          class="typing-input"
+          rows="1"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          aria-label="마법 영창 입력"
+        ></textarea>
       </section>
 
       <section id="result-screen" class="screen screen--result" data-screen="result" hidden>
-        <div class="result-card paper-card">
-          <p class="eyebrow">경기 종료</p>
-          <div id="result-stamp" class="result-stamp">탈출 성공</div>
-          <h2 id="result-title">오늘 밤의 작전이 끝났습니다.</h2>
-          <p id="result-summary">복도 끝에서 들리던 발소리를 피해 무사히 학교를 빠져나왔습니다.</p>
-          <div id="result-stats" class="result-stats"></div>
+        <div class="glass-card result-card">
+          <p class="eyebrow">DUEL COMPLETE</p><div id="result-emblem" class="result-emblem">✦</div>
+          <h2 id="result-title">결투 종료</h2><p id="result-summary"></p>
           <button id="return-main" class="button button--primary" type="button">메인으로 돌아가기</button>
         </div>
       </section>
     </main>
 
     <div id="connection-overlay" class="connection-overlay" role="status" aria-live="assertive" hidden>
-      <div>
-        <span class="status-dot" aria-hidden="true"></span>
-        <strong>서버 연결이 끊겼습니다.</strong>
-        <p>잠시 동안 자동으로 재연결을 시도합니다.</p>
-        <button id="connection-return-main" class="button button--ghost" type="button">메인으로 나가기</button>
-      </div>
+      <div><strong>마력 회선이 끊겼습니다.</strong><p>자동으로 재연결을 시도합니다.</p><button id="connection-return-main" class="button button--ghost" type="button">메인으로 나가기</button></div>
     </div>
 
     <script src="/socket.io/socket.io.js"></script>

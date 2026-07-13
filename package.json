@@ -1,9 +1,9 @@
 {
-  "name": "night-self-study",
+  "name": "typing-magic-duel",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "2D asymmetric school stealth chase game prototype",
+  "description": "Server-authoritative side-view typing magic duel prototype",
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
