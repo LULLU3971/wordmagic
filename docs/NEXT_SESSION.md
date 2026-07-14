@@ -1,10 +1,10 @@
 # 다음 세션 재개 문서
 
-마지막 코드 대조: 2026-07-14 13:45 KST
+마지막 코드 대조: 2026-07-14 14:09 KST
 
 ## 가장 먼저 알아야 할 상태
 
-- 현재 제품은 **1대1 사이드뷰 타자 마법 결투**다. 목록형 대기실과 선택 비밀번호, 참가자 목록, 전원 준비와 3초 카운트다운을 사용한다.
+- 현재 제품은 **1대1 사이드뷰 타자 마법 결투**다. 코드·비밀번호 없이 참가하는 공개 목록형 대기실, 참가자 목록, 전원 준비와 3초 카운트다운을 사용한다.
 - 현재 Git 배포 브랜치는 `main`이다.
 - 로컬 BAT의 Socket.IO 개발 서버와 Cloudflare 무료 플랜의 Worker 온라인 서버가 같은 UI·게임 규칙을 사용한다.
 - BAT를 다시 실행해 3000번 포트가 이미 사용 중이면 기존 게임을 열고, 다른 프로그램이 사용 중이면 빈 포트로 자동 전환한다.
@@ -17,14 +17,15 @@
 
 ## 마지막 자동 검증과 QA
 
-- 2026-07-14 13:45 KST `npm test`: **134/134 통과**, fail/cancel/skip 0.
-- `npm run test:coverage`: line **81.74%**, branch **80.18%**, function **95.58%**로 세 항목 모두 80% 이상이다.
+- 2026-07-14 14:09 KST `npm test`: **131/131 통과**, fail/cancel/skip 0.
+- `npm run test:coverage`: line **81.42%**, branch **80.35%**, function **95.44%**로 세 항목 모두 80% 이상이다.
 - `npm run build`: Cloudflare 정적 자산 빌드 통과.
-- `npx wrangler deploy --dry-run --outdir .wrangler-dist`: 14개 정적 자산과 `ROOMS`, `LOBBIES`, `ASSETS` 바인딩 검증 통과.
+- `npx wrangler deploy --dry-run --outdir .wrangler-dist`: 14개 정적 자산, 103.12 KiB(gzip 23.41 KiB), `ROOMS`·`LOBBIES`·`ASSETS` 바인딩 검증 통과.
 - `node --check`로 변경된 `public`, `server`, `shared`, `worker` JavaScript 10개가 통과했다.
-- 두 브라우저 컨텍스트에서 잠긴 대기실의 목록 표시, 오답 거부, 정답 입장, 180초 경기 시작, `Esc` 취소, 경기 후 같은 대기실 자동 복귀와 장비 유지·준비 초기화를 확인했다.
+- 두 브라우저 컨텍스트에서 목록형 대기실 참가, 180초 경기 시작, `Esc` 취소, 경기 후 같은 대기실 자동 복귀와 장비 유지·준비 초기화를 확인했다.
+- 비밀번호 입력·잠금 표시·암호 저장/검증은 브라우저, Node, Worker에서 모두 제거했다. 이전 Worker 방에 남은 잠금 필드는 로드 시 삭제하고 공개 방으로 전환한다.
 - 390px 뷰포트에서 가로 overflow가 없고 제목 줄바꿈을 보정했으며, 데스크톱·모바일 console warning/error는 0건이었다.
-- 보안 보강 회귀에는 Node scrypt, Worker PBKDF2, 공개 대기실 필드 제한, 1-grapheme commit, 세션별 타자 pacing, 오래된 `typingId` 취소 거부와 시작 ACK 중 `Esc` 취소 래치가 포함된다.
+- 보안 보강 회귀에는 공개 대기실 필드 제한, 1-grapheme commit, 세션별 타자 pacing, 오래된 `typingId` 취소 거부와 시작 ACK 중 `Esc` 취소 래치가 포함된다.
 
 ## 현재 완료된 구현
 
@@ -118,7 +119,7 @@ npm start
 `server/room-manager.js`
 
 - `createRoom`, `joinRoom`, `listLobbies`, `leaveRoom`, `setConnected`, `resetForRematch`.
-- 대기실 목록에는 제목·방장·인원·잠금·상태만 공개하고 비밀번호 원문이나 해시는 노출하지 않는다.
+- 대기실 목록에는 제목·방장·인원·상태만 공개한다. 모든 대기실은 공개 입장 방식이다.
 - `updatePreparation(code, playerId, { spells })`.
 - `reserveRobe(code, playerId, robeId)`.
 - `setReady`, `allHumansReady`, `beginCountdown`, `completeCountdown`.

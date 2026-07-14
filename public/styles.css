@@ -149,8 +149,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--violet-bright); 
 .entry-section-heading > div, .lobby-browser-heading > div { display: flex; align-items: center; gap: .55rem; }
 .entry-section-heading h3, .lobby-browser-heading h3 { margin: 0; }
 .entry-section-heading p { margin: .35rem 0 0 1.9rem; color: var(--muted); font-size: .8rem; }
-.lobby-create-fields { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: .7rem; }
-.optional-label { margin-left: .3rem; color: var(--muted); font-size: .68rem; font-weight: 500; }
 .lobby-browser { min-height: 210px; }
 .lobby-browser-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem; }
 .button--compact { min-height: 34px; padding: .42rem .7rem; font-size: .74rem; }
@@ -162,8 +160,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--violet-bright); 
 .lobby-list-item small { margin-top: .22rem; color: var(--muted); font-size: .7rem; }
 .lobby-list-item__badges { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .4rem; }
 .lobby-list-item__badges span { border-radius: 999px; background: rgba(109,230,255,.09); padding: .18rem .45rem; color: #c9f6ff; font-size: .64rem; }
-.lobby-list-item[data-locked="true"] .lobby-list-item__badges span:first-child { color: var(--gold); background: rgba(255,205,114,.1); }
-.selected-lobby-panel { display: grid; grid-template-columns: minmax(0,1fr) minmax(170px,.7fr) auto; align-items: end; gap: .8rem; border-color: rgba(109,230,255,.28); box-shadow: inset 0 0 30px rgba(109,230,255,.04); }
+.selected-lobby-panel { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: .8rem; border-color: rgba(109,230,255,.28); box-shadow: inset 0 0 30px rgba(109,230,255,.04); }
 .selected-lobby-panel strong, .selected-lobby-panel small { display: block; }
 .selected-lobby-panel small { margin-top: .25rem; color: var(--muted); font-size: .7rem; }
 .selected-lobby-actions { display: flex; gap: .45rem; }
@@ -196,7 +193,6 @@ kbd { border: 1px solid rgba(255,255,255,.16); border-bottom-width: 3px; border-
 .room-code-card strong { letter-spacing: .16em; color: var(--gold); }
 .room-code-card button { border: 0; background: transparent; color: var(--cyan); font-size: .76rem; }
 .room-title-card strong { max-width: 18rem; overflow: hidden; letter-spacing: 0; text-overflow: ellipsis; white-space: nowrap; }
-.room-title-card small { border-radius: 999px; background: rgba(109,230,255,.09); padding: .22rem .45rem; color: var(--cyan); font-size: .66rem; }
 
 .lobby-grid { display: grid; grid-template-columns: 260px minmax(440px, 1fr) 330px; align-items: start; gap: 1rem; }
 .roster-card, .workshop-card, .robe-shop { padding: 1.25rem; }
@@ -313,7 +309,6 @@ kbd { border: 1px solid rgba(255,255,255,.16); border-bottom-width: 3px; border-
   .entry-card > .card-heading h2 { font-size: 1.25rem; white-space: nowrap; }
   .entry-action { grid-template-columns: 1fr; }
   .lobby-create-panel, .selected-lobby-panel { grid-template-columns: 1fr; }
-  .lobby-create-fields { grid-template-columns: 1fr; }
   .selected-lobby-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .lobby-header { grid-template-columns: auto 1fr; }
   .room-code-card { grid-column: 1 / -1; justify-content: center; }

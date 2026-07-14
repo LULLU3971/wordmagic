@@ -75,11 +75,11 @@ test('방 코드는 대소문자와 공백을 무시하고 정원은 정확히 �
   assert.throws(() => rooms.joinRoom('ABC123', player('guest')), /정원|full|already/i);
 });
 
-test('대기실 목록은 제목과 잠금 상태만 공개하고 비밀번호를 검증한다', () => {
+test('대기실은 비밀번호나 잠금 상태 없이 누구나 참가할 수 있다', () => {
   const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
   const room = rooms.createRoom(player('host'), {
     title: '별빛 결투장',
-    password: 'secret-별빛',
+    password: '더 이상 사용하지 않는 값',
   });
 
   const [lobby] = rooms.listLobbies();
@@ -90,28 +90,17 @@ test('대기실 목록은 제목과 잠금 상태만 공개하고 비밀번호�
     hostName: 'player-host',
     players: 1,
     maxPlayers: 2,
-    locked: true,
     phase: 'preparing',
     status: 'waiting',
     joinable: true,
     createdAt: room.createdAt,
   });
-  assert.equal(JSON.stringify(lobby).includes('secret-별빛'), false);
-  assert.equal(JSON.stringify(room).includes('secret-별빛'), false);
-  assert.match(
-    room.passwordHash,
-    /^scrypt\$v=1\$N=16384,r=8,p=1\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+$/,
-  );
-  assert.equal('passwordSalt' in room, false);
+  for (const field of ['locked', 'password', 'passwordHash', 'passwordSalt']) {
+    assert.equal(field in room, false);
+    assert.equal(field in lobby, false);
+  }
 
-  const samePasswordRoom = new RoomManager({ codeGenerator: () => 'XYZ789' })
-    .createRoom(player('other-host'), { password: 'secret-별빛' });
-  assert.notEqual(samePasswordRoom.passwordHash, room.passwordHash);
-  assert.throws(
-    () => rooms.joinRoom(room.code, player('guest'), { password: 'wrong' }),
-    /비밀번호|password/i,
-  );
-  rooms.joinRoom(room.code, player('guest'), { password: 'secret-별빛' });
+  rooms.joinRoom(room.code, player('guest'), { password: '어떤 값이어도 무시됨' });
   assert.equal(room.players.length, 2);
 });
 

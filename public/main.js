@@ -124,7 +124,6 @@ export function normalizeLobbyList(entries) {
       hostName,
       players,
       maxPlayers,
-      locked: Boolean(entry.locked),
       phase,
       joinable: entry.joinable !== false && phase === 'preparing' && players < maxPlayers,
       createdAt: Number(entry.createdAt) || 0,
@@ -294,9 +293,7 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     const form = $('#join-room-form');
     if (form) form.hidden = true;
     const codeInput = $('#room-code');
-    const passwordInput = $('#join-room-password');
     if (codeInput) codeInput.value = '';
-    if (passwordInput) passwordInput.value = '';
   }
 
   function selectLobby(lobby) {
@@ -305,13 +302,10 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     $('#room-code').value = lobby.id;
     $('#selected-lobby-title').textContent = lobby.title;
     $('#selected-lobby-meta').textContent = `${lobby.hostName} · ${lobby.players} / ${lobby.maxPlayers}명`;
-    const passwordField = $('#join-password-field');
-    passwordField.hidden = !lobby.locked;
-    $('#join-room-password').value = '';
     const form = $('#join-room-form');
     form.hidden = false;
     windowRef.requestAnimationFrame(() => (
-      lobby.locked ? $('#join-room-password') : form.querySelector('button[type="submit"]')
+      form.querySelector('button[type="submit"]')
     )?.focus({ preventScroll: true }));
   }
 
@@ -331,7 +325,6 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     for (const lobby of entries) {
       const item = documentRef.createElement('article');
       item.className = 'lobby-list-item';
-      item.dataset.locked = String(lobby.locked);
       const details = documentRef.createElement('div');
       details.append(
         createTextElement(documentRef, 'strong', lobby.title),
@@ -340,7 +333,6 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
       const badges = documentRef.createElement('div');
       badges.className = 'lobby-list-item__badges';
       badges.append(
-        createTextElement(documentRef, 'span', lobby.locked ? '🔒 비밀번호' : '공개'),
         createTextElement(documentRef, 'span', `${lobby.players} / ${lobby.maxPlayers}명`),
       );
       details.append(badges);
@@ -746,7 +738,6 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     if (!room) return;
     state.room = room;
     $('#lobby-room-title').textContent = room.title ?? `${room.players?.[0]?.name ?? '마도사'}의 결투장`;
-    $('#lobby-lock-state').textContent = room.locked ? '🔒 비공개' : '공개';
     renderPlayerList(room);
     renderRobeShop(room);
     const self = room.players.find(({ id }) => id === socket.id);
@@ -780,8 +771,6 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     state.roomEpoch += 1;
     state.activeSessionId = null;
     clearLobbySelection();
-    const createPassword = $('#create-room-password');
-    if (createPassword) createPassword.value = '';
     renderLobby(result.room);
     await syncPreparation();
   }
@@ -793,8 +782,7 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
       $('#lobby-title')?.focus();
       return;
     }
-    const password = $('#create-room-password')?.value ?? '';
-    await enterRoom('create-room', { ...getIdentity(), title, password });
+    await enterRoom('create-room', { ...getIdentity(), title });
   }
 
   async function joinRoom() {
@@ -803,13 +791,7 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
       setConnectionStatus('목록에서 입장할 대기실을 선택해 주세요.', true);
       return;
     }
-    const password = $('#join-room-password')?.value ?? '';
-    if (state.selectedLobby.locked && !password) {
-      setConnectionStatus('비밀번호를 입력해 주세요.', true);
-      $('#join-room-password')?.focus();
-      return;
-    }
-    await enterRoom('join-room', { ...getIdentity(), code, password });
+    await enterRoom('join-room', { ...getIdentity(), code });
   }
 
   function clearTyping() {

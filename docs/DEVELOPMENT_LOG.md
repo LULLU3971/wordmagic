@@ -374,3 +374,22 @@
 - `npm test`: 115/115 통과, fail/cancel/skip 0.
 - `npm run build`: 통과.
 - `npm run check:cloudflare`: Wrangler dry-run 통과, 업로드 91.66 KiB(gzip 21.04 KiB), `ROOMS`와 `ASSETS` 바인딩 확인.
+
+## 2026-07-14 14:09 - 대기실 비밀번호 제거와 공개 목록 흐름 단순화
+
+### 결정과 변경
+
+- 실서비스에서 공개 방은 생성되지만 비밀번호 방 생성만 500으로 실패하는 것을 분리 재현한 뒤, 사용자 결정에 따라 비밀번호 기능을 제거했다.
+- 생성·입장 화면의 비밀번호 입력, 목록의 자물쇠 표시, 준비실의 공개/잠금 표시를 제거했다.
+- 로컬 Node 서버의 scrypt 저장·검증과 `passwordHash`/`locked` 응답을 제거했다.
+- Cloudflare Worker의 비밀번호 파생·검증 모듈을 제거하고 공개 대기실 투영을 `worker/lobby-record.js`로 분리했다.
+- 이전 Durable Object 상태에 남은 `locked`, `passwordVerifier`, `passwordSalt`, `passwordHash`는 로드 시 삭제하고 공개 입장 방으로 마이그레이션한다.
+- 이전 클라이언트가 `password` 필드를 보내도 서버는 이를 전달하거나 저장하지 않고 무시한다.
+
+### 검증
+
+- `npm test`: **131/131 통과**, fail/cancel/skip 0.
+- `npm run test:coverage`: line **81.42%**, branch **80.35%**, function **95.44%**.
+- `npm run build`: 통과.
+- `npx wrangler deploy --dry-run --outdir .wrangler-dist`: 14개 자산, 103.12 KiB(gzip 23.41 KiB), `ROOMS`·`LOBBIES`·`ASSETS` 바인딩 통과.
+- 변경된 브라우저·Node·Worker JavaScript 구문 검사와 `git diff --check`가 통과했다.

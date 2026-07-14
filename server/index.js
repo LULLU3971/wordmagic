@@ -75,7 +75,6 @@ export function clientRoom(room, viewerId = null) {
     id: room.code,
     code: room.code,
     title: room.title,
-    locked: Boolean(room.passwordHash),
     hostId: room.hostId,
     phase: room.phase,
     started: room.started,
@@ -663,7 +662,7 @@ export async function startServer({
         if (previousCode) leaveCurrentRoom(socket);
         const room = rooms.createRoom(
           { id: socket.id, name: safeName(source.name) },
-          { title: source.title, password: source.password },
+          { title: source.title },
         );
         socket.data.roomCode = room.code;
         socket.join(room.code);
@@ -695,7 +694,6 @@ export async function startServer({
         const room = rooms.joinRoom(
           lobbyId,
           { id: socket.id, name: safeName(source.name) },
-          { password: source.password },
         );
         cancelCountdownTimer(room.code);
         socket.data.roomCode = room.code;

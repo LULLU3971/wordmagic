@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 const publicFile = (name) => new URL(`../public/${name}`, import.meta.url);
 
-test('첫 화면은 이름·비밀번호가 있는 목록형 대기실 흐름을 제공한다', async () => {
+test('첫 화면은 이름으로 만들고 바로 입장하는 목록형 대기실 흐름을 제공한다', async () => {
   const html = await readFile(publicFile('index.html'), 'utf8');
 
   assert.match(html, /<title>타자 마법 결투<\/title>/);
@@ -12,10 +12,9 @@ test('첫 화면은 이름·비밀번호가 있는 목록형 대기실 흐름을
   assert.match(html, /id="join-room-form"/);
   assert.match(html, /<label[^>]*for="player-name"/);
   assert.match(html, /<label[^>]*for="lobby-title"/);
-  assert.match(html, /id="create-room-password"[^>]*type="password"/);
   assert.match(html, /id="lobby-list"[^>]*aria-live="polite"/);
-  assert.match(html, /id="join-room-password"[^>]*type="password"/);
   assert.doesNotMatch(html, /초대 코드/);
+  assert.doesNotMatch(html, /type="password"|create-room-password|join-room-password|lobby-lock-state|비밀번호/);
 });
 
 test('준비실에서 사용자 주문을 만들고 최대 다섯 개를 장착한다', async () => {

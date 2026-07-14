@@ -40,17 +40,11 @@
             <form id="create-room-form" class="lobby-create-panel">
               <div class="entry-section-heading">
                 <div><span class="step-number">01</span><h3>새 대기실 만들기</h3></div>
-                <p>이름을 정하고 필요하면 비밀번호를 걸 수 있습니다.</p>
+                <p>대기실 이름을 정하면 목록에 바로 공개됩니다.</p>
               </div>
-              <div class="lobby-create-fields">
-                <div class="field-group">
-                  <label for="lobby-title">대기실 이름</label>
-                  <input id="lobby-title" maxlength="24" autocomplete="off" placeholder="예: 별빛 마도 결투장" required>
-                </div>
-                <div class="field-group">
-                  <label for="create-room-password">비밀번호 <span class="optional-label">선택</span></label>
-                  <input id="create-room-password" type="password" maxlength="32" autocomplete="new-password" placeholder="공개 대기실은 비워 두세요">
-                </div>
+              <div class="field-group">
+                <label for="lobby-title">대기실 이름</label>
+                <input id="lobby-title" maxlength="24" autocomplete="off" placeholder="예: 별빛 마도 결투장" required>
               </div>
               <button class="button button--primary" type="submit">대기실 열기</button>
             </form>
@@ -70,10 +64,6 @@
                 <span class="eyebrow">SELECTED LOBBY</span>
                 <strong id="selected-lobby-title">선택한 대기실</strong>
                 <small id="selected-lobby-meta"></small>
-              </div>
-              <div id="join-password-field" class="field-group" hidden>
-                <label for="join-room-password">대기실 비밀번호</label>
-                <input id="join-room-password" type="password" maxlength="32" autocomplete="current-password" placeholder="비밀번호 입력">
               </div>
               <div class="selected-lobby-actions">
                 <button id="cancel-lobby-selection" class="button button--ghost" type="button">취소</button>
@@ -96,7 +86,6 @@
           <div><p class="eyebrow">ARCANE ATELIER</p><h2>영창 공방</h2></div>
           <div class="room-code-card room-title-card">
             <span>현재 대기실</span><strong id="lobby-room-title">대기실</strong>
-            <small id="lobby-lock-state">공개</small>
           </div>
         </header>
 

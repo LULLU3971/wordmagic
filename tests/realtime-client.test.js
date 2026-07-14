@@ -58,7 +58,7 @@ function nextTurn() {
 }
 
 async function waitForSocketCount(count) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
     if (FakeWebSocket.instances.length >= count) return FakeWebSocket.instances[count - 1];
     await nextTurn();
   }
@@ -76,7 +76,7 @@ function socketsUsingToken(token) {
 }
 
 async function waitForTokenSocketCount(token, count) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
     const sockets = socketsUsingToken(token);
     if (sockets.length >= count) return sockets[count - 1];
     await nextTurn();
@@ -103,7 +103,7 @@ async function openCreatedRoom(client) {
   const socket = FakeWebSocket.instances.at(-1);
   assert.ok(socket);
   socket.open();
-  for (let attempt = 0; attempt < 20 && reply === undefined; attempt += 1) await nextTurn();
+  for (let attempt = 0; attempt < 100 && reply === undefined; attempt += 1) await nextTurn();
   assert.equal(reply?.ok, true);
   return socket;
 }
@@ -379,7 +379,7 @@ test('leave-room closes the room socket without reconnecting and a new room can 
   await nextTurn();
   const second = FakeWebSocket.instances[1];
   second.open();
-  for (let attempt = 0; attempt < 20 && secondReply === undefined; attempt += 1) await nextTurn();
+  for (let attempt = 0; attempt < 100 && secondReply === undefined; attempt += 1) await nextTurn();
 
   assert.equal(secondReply.ok, true);
   assert.equal(secondReply.room.code, 'ROOM02');

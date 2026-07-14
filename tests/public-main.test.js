@@ -79,13 +79,18 @@ test('lobby list normalizes safe public metadata and hides full or active rooms'
   ]), [
     {
       id: 'ABC123', title: '달빛 결투장', hostName: '루나', players: 1, maxPlayers: 2,
-      locked: true, phase: 'preparing', joinable: true, createdAt: 7,
+      phase: 'preparing', joinable: true, createdAt: 7,
     },
     {
       id: 'FULL22', title: '가득 찬 방의 결투장', hostName: '가득 찬 방', players: 2,
-      maxPlayers: 2, locked: false, phase: 'preparing', joinable: false, createdAt: 0,
+      maxPlayers: 2, phase: 'preparing', joinable: false, createdAt: 0,
     },
   ]);
+});
+
+test('브라우저 컨트롤러는 대기실 비밀번호와 잠금 상태를 취급하지 않는다', () => {
+  assert.doesNotMatch(mainSource, /create-room-password|join-room-password|join-password-field|lobby-lock-state/);
+  assert.doesNotMatch(mainSource, /\bpassword\b|\.locked\b|dataset\.locked/);
 });
 
 test('typing view splits by grapheme without corrupting Korean characters', () => {

@@ -22,11 +22,7 @@ import {
   failDuelMeditation,
   stepDuelSimulation,
 } from '../shared/duel-simulation.js';
-import {
-  createLobbyPasswordVerifier,
-  toPublicLobbyRecord,
-  verifyLobbyPasswordVerifier,
-} from './lobby-security.js';
+import { toPublicLobbyRecord } from './lobby-record.js';
 
 const ROOM_CAPACITY = 2;
 const ROOM_CODE_LENGTH = 6;
@@ -36,7 +32,6 @@ const MAX_BODY_BYTES = 32 * 1024;
 const MAX_EVENT_NAME_LENGTH = 64;
 const MAX_REQUEST_ID_LENGTH = 64;
 const MAX_LOBBY_TITLE_LENGTH = 40;
-const MAX_LOBBY_PASSWORD_LENGTH = 64;
 const MAX_LISTED_LOBBIES = 100;
 const COUNTDOWN_MS = 3000;
 const DISCONNECT_GRACE_MS = 5000;
@@ -110,33 +105,6 @@ function randomToken() {
 async function tokenDigest(token) {
   const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(String(token)));
   return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, '0')).join('');
-}
-
-function normalizeLobbyPassword(value) {
-  if (value === undefined || value === null) return '';
-  if (typeof value !== 'string') {
-    throw new HttpError(400, 'Lobby password must be a string.', 'invalid_lobby_password');
-  }
-  const password = value.normalize('NFC');
-  if (password.length > MAX_LOBBY_PASSWORD_LENGTH) {
-    throw new HttpError(400, 'Lobby password is too long.', 'invalid_lobby_password');
-  }
-  return password;
-}
-
-// Compatibility-only verifier for rooms created before the PBKDF2 format was deployed.
-// A successful check immediately replaces these legacy fields with a PBKDF2 verifier.
-async function legacyLobbyPasswordDigest(password, salt) {
-  return tokenDigest(`wordmagic-lobby-v1\u0000${salt}\u0000${password}`);
-}
-
-function equalDigest(left, right) {
-  if (typeof left !== 'string' || typeof right !== 'string' || left.length !== right.length) return false;
-  let difference = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
-  }
-  return difference === 0;
 }
 
 function safeName(value) {
@@ -243,7 +211,6 @@ async function createRoom(request, env) {
         code,
         name: body.name,
         title: body.title ?? body.lobbyName,
-        password: body.password,
         ip,
       }),
     });
@@ -263,7 +230,7 @@ async function joinRoom(request, env, code) {
   const response = await roomStub(env, code).fetch('https://room.internal/internal/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: body.name, password: body.password, ip }),
+    body: JSON.stringify({ name: body.name, ip }),
   });
   const payload = await response.json();
   return jsonResponse(withWebSocketUrl(payload), response.status);
@@ -518,7 +485,6 @@ export class LobbyDirectory extends DurableObject {
       playerCount,
       connectedPlayers: Math.max(0, Math.min(playerCount, Number(payload.connectedPlayers) || 0)),
       capacity: ROOM_CAPACITY,
-      locked: Boolean(payload.locked),
       phase,
       joinable: phase === 'preparing' && playerCount < ROOM_CAPACITY,
       createdAt: Number(existing?.createdAt || payload.createdAt || Date.now()),
@@ -552,14 +518,21 @@ export class DuelRoom extends DurableObject {
     this.mutationTail = Promise.resolve();
     this.ready = this.ctx.blockConcurrencyWhile(async () => {
       const stored = await this.ctx.storage.get('state');
+      let migratedPasswordState = false;
       if (stored?.room) {
         this.room = stored.room;
+        for (const field of ['locked', 'passwordVerifier', 'passwordSalt', 'passwordHash']) {
+          if (field in this.room) {
+            delete this.room[field];
+            migratedPasswordState = true;
+          }
+        }
         this.session = hydrateSession(stored.session);
         this.httpRateLimits = new Map(stored.httpRateLimits ?? []);
       }
       const reconciled = this.reconcileConnectedSockets();
       if (this.session?.state?.status === 'playing') this.startGameLoop();
-      if (reconciled) {
+      if (reconciled || migratedPasswordState) {
         await this.persist();
         await this.scheduleNextAlarm();
       }
@@ -606,14 +579,10 @@ export class DuelRoom extends DurableObject {
     const code = normalizeCode(payload.code);
     if (!validCode(code)) throw new HttpError(400, 'Invalid room code.', 'invalid_room_code');
     this.assertHttpRate(payload.ip, 'create');
-    const password = normalizeLobbyPassword(payload.password);
-    const passwordVerifier = password ? await createLobbyPasswordVerifier(password) : null;
     const credentials = await this.createPlayer(payload.name);
     this.room = {
       code,
       title: safeLobbyTitle(payload.title, credentials.player.name),
-      locked: Boolean(password),
-      passwordVerifier,
       hostId: credentials.player.id,
       players: [credentials.player],
       robeStock: createRobeStock(),
@@ -646,7 +615,6 @@ export class DuelRoom extends DurableObject {
       throw new HttpError(409, 'Lobby is not accepting players.', 'room_started');
     }
     if (this.room.players.length >= ROOM_CAPACITY) throw new HttpError(409, 'Room is full.', 'room_full');
-    await this.verifyLobbyPassword(payload.password);
     this.cancelCountdown();
     const credentials = await this.createPlayer(payload.name);
     this.room.players.push(credentials.player);
@@ -660,28 +628,6 @@ export class DuelRoom extends DurableObject {
       token: credentials.token,
       room: this.clientRoom(credentials.player.id),
     });
-  }
-
-  async verifyLobbyPassword(value) {
-    if (!this.room?.locked) return;
-    const password = normalizeLobbyPassword(value);
-    let verified = await verifyLobbyPasswordVerifier(password, this.room.passwordVerifier);
-
-    // Existing Durable Object state may still contain the old salted SHA-256 fields.
-    // Keep them private, accept them once, then upgrade the stored verifier in place.
-    if (!verified && !this.room.passwordVerifier && this.room.passwordSalt && this.room.passwordHash) {
-      const legacyDigest = await legacyLobbyPasswordDigest(password, this.room.passwordSalt);
-      verified = equalDigest(legacyDigest, this.room.passwordHash);
-      if (verified) {
-        this.room.passwordVerifier = await createLobbyPasswordVerifier(password);
-        delete this.room.passwordSalt;
-        delete this.room.passwordHash;
-      }
-    }
-
-    if (!verified) {
-      throw new HttpError(403, 'Incorrect lobby password.', 'invalid_lobby_password');
-    }
   }
 
   async cancelReservation(payload) {
@@ -712,7 +658,6 @@ export class DuelRoom extends DurableObject {
       hostName: host?.name ?? 'Player',
       playerCount: this.room.players.length,
       connectedPlayers: this.room.players.filter(({ connected }) => connected).length,
-      locked: this.room.locked,
       phase: this.room.phase,
       createdAt: this.room.createdAt,
     };
@@ -1289,7 +1234,6 @@ export class DuelRoom extends DurableObject {
       code: this.room.code,
       id: this.room.code,
       title: this.room.title ?? safeLobbyTitle(null, host?.name),
-      locked: Boolean(this.room.locked),
       hostId: this.room.hostId,
       phase: this.room.phase,
       started: this.room.started,

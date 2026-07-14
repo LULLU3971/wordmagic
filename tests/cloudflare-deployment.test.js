@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
+import { toPublicLobbyRecord } from '../worker/lobby-record.js';
+
 const projectFile = (path) => new URL(`../${path}`, import.meta.url);
 
 function stripJsonComments(source) {
@@ -118,13 +120,10 @@ test('Cloudflare 진입점과 브라우저 원본 파일이 배포 구조에 존
   }
 });
 
-test('Cloudflare lobby API keeps passwords private and resets finished duels for rematches', async () => {
+test('Cloudflare lobby API lists open rooms and resets finished duels for rematches', async () => {
   const workerSource = await readFile(projectFile('worker/index.js'), 'utf8');
 
   assert.match(workerSource, /url\.pathname === '\/api\/lobbies'/);
-  assert.match(workerSource, /createLobbyPasswordVerifier/);
-  assert.match(workerSource, /verifyLobbyPasswordVerifier/);
-  assert.match(workerSource, /passwordVerifier/);
   assert.match(workerSource, /\.map\(toPublicLobbyRecord\)/);
   assert.match(workerSource, /RETURN_TO_LOBBY_DELAY_MS/);
   assert.match(workerSource, /const RETURN_TO_LOBBY_DELAY_MS = 5000/);
@@ -138,11 +137,63 @@ test('Cloudflare lobby API keeps passwords private and resets finished duels for
     workerSource.indexOf('clientRoom(viewerId'),
     workerSource.indexOf('clientSnapshot(viewerId'),
   );
-  assert.doesNotMatch(clientRoomSource, /passwordVerifier|passwordHash|passwordSalt/);
+  assert.doesNotMatch(clientRoomSource, /password|locked/i);
 
   const initializeRoomSource = workerSource.slice(
     workerSource.indexOf('async initializeRoom(payload)'),
     workerSource.indexOf('async reserveJoin(payload)'),
   );
-  assert.doesNotMatch(initializeRoomSource, /passwordHash|passwordSalt|lobbyPasswordDigest/);
+  assert.doesNotMatch(initializeRoomSource, /password|locked/i);
+
+  const reserveJoinSource = workerSource.slice(
+    workerSource.indexOf('async reserveJoin(payload)'),
+    workerSource.indexOf('async cancelReservation(payload)'),
+  );
+  assert.doesNotMatch(reserveJoinSource, /password|locked/i);
+});
+
+test('Cloudflare lobby directory exposes only the open-room public projection', () => {
+  const publicLobby = toPublicLobbyRecord({
+    id: 'ABC123',
+    title: '별빛 결투장',
+    hostName: '루나',
+    playerCount: 2,
+    connectedPlayers: 1,
+    capacity: 2,
+    phase: 'preparing',
+    joinable: true,
+    createdAt: 12345,
+    updatedAt: 99999,
+    locked: true,
+    passwordVerifier: 'must-never-leak',
+    internalNote: 'must-never-leak',
+  });
+
+  assert.deepEqual(publicLobby, {
+    id: 'ABC123',
+    title: '별빛 결투장',
+    name: '별빛 결투장',
+    hostName: '루나',
+    players: 1,
+    maxPlayers: 2,
+    phase: 'preparing',
+    status: 'waiting',
+    joinable: true,
+    createdAt: 12345,
+  });
+  assert.equal('locked' in publicLobby, false);
+  assert.equal('passwordVerifier' in publicLobby, false);
+
+  const countdownLobby = toPublicLobbyRecord({
+    id: 'XYZ789',
+    title: '카운트다운 결투장',
+    hostName: '솔',
+    connectedPlayers: 2,
+    capacity: 2,
+    phase: 'countdown',
+    joinable: false,
+    createdAt: 67890,
+  });
+  assert.equal(countdownLobby.status, 'countdown');
+  assert.equal(countdownLobby.joinable, false);
 });

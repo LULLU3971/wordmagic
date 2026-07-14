@@ -75,7 +75,7 @@ test('두 플레이어가 주문과 서로 다른 로브를 준비하면 3초 �
   assert.equal(runtime.sessions.size, 1);
 });
 
-test('HTTP와 Socket.IO 대기실 목록은 잠금 정보만 공개하고 비밀번호 입장을 검증한다', async (t) => {
+test('HTTP와 Socket.IO 대기실은 비밀번호와 잠금 상태 없이 공개 입장을 허용한다', async (t) => {
   const runtime = await startServer({ port: 0 });
   const url = `http://127.0.0.1:${runtime.port}`;
   const host = await connectClient(url);
@@ -88,38 +88,31 @@ test('HTTP와 Socket.IO 대기실 목록은 잠금 정보만 공개하고 비밀
 
   const created = await emitAck(host, 'create-lobby', {
     name: '방장',
-    title: '비밀 마도회',
-    password: 'moonlight',
+    title: '공개 마도회',
+    password: '더 이상 사용하지 않는 값',
   });
   assert.equal(created.ok, true, created.error);
-  assert.equal(created.room.title, '비밀 마도회');
-  assert.equal(created.room.locked, true);
-  assert.equal(JSON.stringify(created.room).includes('moonlight'), false);
+  assert.equal(created.room.title, '공개 마도회');
+  assert.equal('locked' in created.room, false);
+  assert.equal('password' in created.room, false);
 
   const response = await fetch(`${url}/api/lobbies`);
   const directory = await response.json();
   assert.equal(response.status, 200);
   assert.equal(directory.ok, true);
-  assert.deepEqual(directory.lobbies.map(({ title, locked, players }) => ({
-    title, locked, players,
-  })), [{ title: '비밀 마도회', locked: true, players: 1 }]);
+  assert.deepEqual(directory.lobbies.map(({ title, players }) => ({
+    title, players,
+  })), [{ title: '공개 마도회', players: 1 }]);
   assert.equal('code' in directory.lobbies[0], false);
+  assert.equal('locked' in directory.lobbies[0], false);
   assert.equal('password' in directory.lobbies[0], false);
 
   const listed = await emitAck(guest, 'list-lobbies');
   assert.equal(listed.ok, true);
-  const wrong = await emitAck(guest, 'join-lobby', {
-    lobbyId: listed.lobbies[0].id,
-    name: '도전자',
-    password: 'sunlight',
-  });
-  assert.equal(wrong.ok, false);
-  assert.match(wrong.error, /비밀번호|password/i);
-
   const joined = await emitAck(guest, 'join-lobby', {
     lobbyId: listed.lobbies[0].id,
     name: '도전자',
-    password: 'moonlight',
+    password: '어떤 값이어도 무시됨',
   });
   assert.equal(joined.ok, true, joined.error);
   assert.equal(joined.room.players.length, 2);
