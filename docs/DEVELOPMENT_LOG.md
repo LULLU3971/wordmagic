@@ -212,7 +212,7 @@
 
 - 사용자 요청: 매번 명령 프롬프트에서 명령어를 입력하지 않고 게임을 실행한다.
 - Gate 1 승인: 2026-07-13 사용자 응답 `응`.
-- 프로젝트 최상단의 `게임 실행.cmd`를 더블클릭 진입점으로 사용한다.
+- 프로젝트 최상단의 `게임 실행.bat`를 더블클릭 진입점으로 사용한다.
 - 배치 파일은 Node/npm과 최초 의존성을 확인하고, 실제 서버 시작 및 브라우저 열기는 테스트 가능한 `scripts/launch-game.js`가 맡는다.
 - 브라우저는 서버가 수신을 시작한 뒤 열며 셸 문자열을 조합하지 않는다.
 
@@ -307,3 +307,70 @@
 - `npm run test:coverage`: line **81.53%**, branch **81.85%**, function **94.91%**.
 - `node --check`: `public`, `server`, `shared`, `scripts`의 모든 JavaScript 통과.
 - 다음 단계는 사용자에게 Gate 2 diff 요약과 제안 커밋 메시지를 제시하는 것이다. 승인 전에는 stage/commit하지 않는다.
+
+## 2026-07-14 08:45 - Windows BAT 실행기 호환성 수정
+
+### 원인
+
+- 기존 `게임 실행.cmd`는 UTF-8 한글 명령문과 LF 줄바꿈으로 저장돼 있었다.
+- Windows `cmd.exe`가 일부 한글 바이트를 별도 명령어로 해석해 `'...은(는) 내부 또는 외부 명령...` 오류를 연속 출력했다.
+- 확장자만 바꾸는 것으로는 같은 인코딩 문제가 남을 수 있어 파일 형식과 내용도 함께 교체했다.
+
+### 수정
+
+- `게임 실행.cmd`를 삭제하고 `게임 실행.bat`로 교체했다.
+- BAT 내부를 ASCII 문자만 사용하도록 만들고 줄바꿈을 Windows CRLF로 고정했다.
+- `.gitattributes`에도 `*.bat text eol=crlf`를 추가해 새 체크아웃에서 CRLF가 유지되게 했다.
+- 프로젝트 경로 이동, Node/npm 검사, 의존성 자동 설치, 서버 준비 후 브라우저 실행과 오류 분기는 그대로 유지했다.
+- README와 재개 문서의 실행 파일 이름을 `.bat`로 갱신했다.
+- 실행기 테스트에 모든 바이트가 ASCII인지, bare LF 없이 CRLF만 사용하는지 검사하는 회귀 테스트를 추가했다.
+
+### 검증
+
+- `node --test tests\windows-launcher.test.js`: 8/8 통과.
+- Node를 찾을 수 없는 PATH로 실제 `cmd.exe /d /c`에서 BAT를 실행했으며 깨진 명령 없이 의도한 안내와 종료 코드 1을 반환했다.
+- `npm test`: 98/98 통과, fail/cancel/skip 0.
+- `npm run test:coverage`: line 81.56%, branch 81.78%, function 94.92%.
+
+## 2026-07-14 08:51 - 3000번 포트 중복 실행 복구
+
+### 재현과 원인
+
+- BAT 실행 시 Node가 `listen EADDRINUSE: address already in use 127.0.0.1:3000`으로 종료되는 것을 확인했다.
+- 3000번 포트는 이미 실행 중인 동일한 타자 마법 결투 서버가 사용하고 있었다.
+- 기존 실행기는 포트 충돌을 구분하지 않아 두 번째 더블클릭을 일반 실행 실패로 표시했다.
+
+### 수정
+
+- `scripts/launch-game.js`가 `EADDRINUSE`를 감지하면 3000번의 HTML을 짧은 제한 시간으로 확인한다.
+- 타자 마법 결투의 제목과 `#app` 마커가 일치하면 새 서버를 만들지 않고 기존 주소를 브라우저로 다시 연다.
+- 다른 프로그램이 3000번을 사용 중이면 `port: 0`으로 재시도해 OS가 선택한 빈 포트에서 새 게임을 실행한다.
+- 일반 서버 오류는 기존처럼 실패로 전달하고, 기존 게임 재사용 시 별도 종료 핸들러를 만들지 않는다.
+
+### 검증
+
+- 실행기 전용 테스트: 11/11 통과.
+- 실제 3000번 게임 서버를 대상으로 브라우저 호출을 대체해 확인한 결과 `REUSED=true`, `FALLBACK=false`, URL `http://127.0.0.1:3000/`이었다.
+- `npm test`: 101/101 통과, fail/cancel/skip 0.
+- `npm run test:coverage`: line 81.91%, branch 82.15%, function 94.93%.
+
+## 2026-07-14 09:45 - GitHub 연동형 Cloudflare 온라인 멀티플레이 배포 준비
+
+### 배포 구조
+
+- GitHub에 push한 저장소를 Cloudflare Workers Builds에서 직접 가져오는 흐름으로 단순화했다.
+- 별도 GitHub Actions와 GitHub secret 없이 `npm run build`와 `npx wrangler deploy`만 사용한다.
+- 정적 화면은 Workers Static Assets로 제공하고, 방별 실시간 상태와 서버 권한 경기 루프는 SQLite Durable Object가 담당한다.
+- 브라우저 온라인 연결은 네이티브 WebSocket을 사용하며 로컬 BAT 실행은 기존 Socket.IO 개발 서버를 유지한다.
+
+### 안정성 보강
+
+- 최초 WebSocket 실패 시 같은 예약 토큰으로 재시도하고, 최종 실패 시 예약 취소 API로 빈 자리를 즉시 반환한다.
+- 방 참가·예약 취소·WebSocket 수락과 상태 변경을 Durable Object 내부 큐에서 직렬화해 동시 참가 경합을 막는다.
+- Durable Object 재시작 뒤 실제 소켓과 저장된 연결 상태를 다시 맞춘다.
+
+### 검증
+
+- `npm test`: 115/115 통과, fail/cancel/skip 0.
+- `npm run build`: 통과.
+- `npm run check:cloudflare`: Wrangler dry-run 통과, 업로드 91.66 KiB(gzip 21.04 KiB), `ROOMS`와 `ASSETS` 바인딩 확인.

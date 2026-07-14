@@ -62,16 +62,67 @@ export function openBrowser(url, {
   return child;
 }
 
+function isAddressInUse(error) {
+  return Boolean(
+    error
+    && typeof error === 'object'
+    && (error.code === 'EADDRINUSE' || /address already in use/i.test(String(error.message ?? ''))),
+  );
+}
+
+export async function isTypingMagicDuelServer(url, {
+  fetchFn = globalThis.fetch,
+  timeoutMs = 1500,
+} = {}) {
+  if (typeof fetchFn !== 'function') return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(100, Number(timeoutMs) || 1500));
+  timer.unref?.();
+  try {
+    const response = await fetchFn(url, {
+      headers: { accept: 'text/html' },
+      signal: controller.signal,
+    });
+    if (!response?.ok || typeof response.text !== 'function') return false;
+    const html = await response.text();
+    return /<title>\s*타자 마법 결투\s*<\/title>/u.test(html)
+      && /<main\s+[^>]*id=["']app["']/iu.test(html);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function launchGame({
   host = DEFAULT_HOST,
   port = DEFAULT_PORT,
   startServerFn = startServer,
   openBrowserFn = openBrowser,
+  fetchFn = globalThis.fetch,
 } = {}) {
-  const runtime = await startServerFn({ host, port });
+  let runtime;
+  let fallback = false;
+  try {
+    runtime = await startServerFn({ host, port });
+  } catch (error) {
+    if (!isAddressInUse(error) || Number(port) === 0) throw error;
+    const occupiedUrl = buildGameUrl({ host, port });
+    if (await isTypingMagicDuelServer(occupiedUrl, { fetchFn })) {
+      await openBrowserFn(occupiedUrl);
+      return {
+        runtime: null,
+        url: occupiedUrl,
+        reused: true,
+        fallback: false,
+      };
+    }
+    runtime = await startServerFn({ host, port: 0 });
+    fallback = true;
+  }
   const url = buildGameUrl({ host: runtime.host, port: runtime.port });
   await openBrowserFn(url);
-  return { runtime, url };
+  return { runtime, url, reused: false, fallback };
 }
 
 export function createShutdownHandler(runtime, { log = console.log } = {}) {
@@ -90,9 +141,14 @@ export function createShutdownHandler(runtime, { log = console.log } = {}) {
 async function runFromCommandLine() {
   const host = process.env.HOST || DEFAULT_HOST;
   const port = Number(process.env.PORT) || DEFAULT_PORT;
-  const { runtime, url } = await launchGame({ host, port });
+  const { runtime, url, reused, fallback } = await launchGame({ host, port });
 
   console.log('');
+  if (reused) {
+    console.log(`이미 실행 중인 타자 마법 결투를 열었습니다: ${url}`);
+    return;
+  }
+  if (fallback) console.log(`3000번 포트가 사용 중이어서 빈 포트로 실행했습니다: ${url}`);
   console.log(`타자 마법 결투 실행 중: ${url}`);
   console.log('이 창을 닫거나 Ctrl+C를 누르면 서버가 종료됩니다.');
 

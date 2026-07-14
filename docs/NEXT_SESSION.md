@@ -1,20 +1,25 @@
 # 다음 세션 재개 문서
 
-마지막 코드 대조: 2026-07-14 08:32 KST
+마지막 코드 대조: 2026-07-14 09:45 KST
 
 ## 가장 먼저 알아야 할 상태
 
 - 현재 제품은 **1대1 사이드뷰 타자 마법 결투**다. 방 코드, 참가자 목록, 전원 준비와 3초 카운트다운을 사용한다.
-- 현재 Git 기준점은 `6bf82be feat: build expanded night study multiplayer prototype`, 현재 브랜치는 `master`다.
-- 새 결투 변경은 구현·브라우저 QA·보안 검토까지 완료된 작업 트리에 있으며 아직 stage/commit하지 않았다.
-- `게임 실행.cmd`, `scripts/launch-game.js`, `tests/windows-launcher.test.js`는 명령 입력을 없애기 위해 먼저 시작한 미커밋 작업이며 새 결투에도 그대로 쓰므로 보존한다.
-- 사용자가 개발 시작인 Gate 1은 승인했다. **Gate 2에서 최종 diff와 제안 커밋 메시지를 보여 주고 승인받기 전에는 stage/commit하지 않는다.**
+- 현재 Git 기준점은 `9c63ee4 feat: rebuild game as typing magic duel`, 현재 브랜치는 `master`다.
+- 새 결투 변경은 커밋됐고, 현재 작업 트리에는 BAT 실행기 수정과 Cloudflare 무료 플랜 온라인 배포 구현이 있다.
+- BAT를 다시 실행해 3000번 포트가 이미 사용 중이면 기존 게임을 열고, 다른 프로그램이 사용 중이면 빈 포트로 자동 전환한다.
+- `게임 실행.bat`, `scripts/launch-game.js`, `tests/windows-launcher.test.js`는 명령 입력 없이 게임을 여는 실행 경로이므로 보존한다.
+- 온라인은 `worker/index.js`의 Worker + SQLite Durable Object + 네이티브 WebSocket으로 실행되며, GitHub 저장소를 Cloudflare Workers Builds에 연결해 배포한다.
+- 현재 Git 원격 저장소가 없으므로 실제 GitHub push 전에는 `origin` URL 연결이 필요하다.
+- 타자 마법 결투 Gate 2는 승인·커밋까지 완료됐다. 현재 BAT 호환성 수정은 아직 커밋하지 않았다.
 - 초기 GDD에는 2선승제가 적혀 있지만 실제 서버는 90초 단판이다. 문서나 UI에서 구현된 것처럼 표현하지 않는다.
 
 ## 마지막 자동 검증과 QA
 
-- 2026-07-14 08:32 KST `npm test`: **97/97 통과**, fail/cancel/skip 0.
-- 같은 시점 `npm run test:coverage`: line **81.53%**, branch **81.85%**, function **94.91%**.
+- 2026-07-14 09:45 KST `npm test`: **115/115 통과**, fail/cancel/skip 0.
+- `npm run build`: Cloudflare 정적 자산 빌드 통과.
+- `npm run check:cloudflare`: Wrangler dry-run 통과, 정적 자산 12개와 `ROOMS` Durable Object·`ASSETS` 바인딩 확인.
+- 마지막 coverage 기준 line **82.84%**, branch **80.28%**, function **94.92%**로 요구한 각 80% 이상을 충족한다.
 - 요구한 line/branch/function 각각 80% 이상을 충족한다.
 - `node --check`로 `public`, `server`, `shared`, `scripts`의 모든 JavaScript가 통과했다.
 - 두 Edge 컨텍스트에서 방 생성부터 타임아웃 승패까지 전체 흐름을 완료했고, 375×667 화면 overflow와 한글 DOM composition 이벤트 경로를 확인했다.
@@ -82,7 +87,7 @@ npm run test:coverage
 npm start
 ```
 
-명령 입력 없이 수동 플레이만 확인하려면 프로젝트 루트의 `게임 실행.cmd`를 더블클릭한다. 서버 준비 후 기본 브라우저가 `http://127.0.0.1:3000`을 연다.
+명령 입력 없이 수동 플레이만 확인하려면 프로젝트 루트의 `게임 실행.bat`를 더블클릭한다. 서버 준비 후 기본 브라우저가 `http://127.0.0.1:3000`을 연다.
 
 ## 핵심 파일과 API
 

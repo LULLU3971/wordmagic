@@ -4,14 +4,14 @@
 
 ## 가장 쉬운 실행 방법
 
-Windows에서는 프로젝트 폴더의 **`게임 실행.cmd`**를 더블클릭하세요.
+Windows에서는 프로젝트 폴더의 **`게임 실행.bat`**를 더블클릭하세요.
 
 - 처음 한 번만 필요한 패키지를 자동으로 설치합니다.
 - 서버가 준비되면 `http://127.0.0.1:3000`을 기본 브라우저에서 자동으로 엽니다.
 - 검은 실행 창을 닫거나 `Ctrl+C`를 누르면 서버가 종료됩니다.
 - Node.js가 없거나 설치에 실패하면 실행 창에 해결 방법이 표시됩니다.
 
-자주 플레이한다면 `게임 실행.cmd`의 바탕 화면 바로가기를 만들어 두면 매번 명령어를 입력할 필요가 없습니다.
+자주 플레이한다면 `게임 실행.bat`의 바탕 화면 바로가기를 만들어 두면 매번 명령어를 입력할 필요가 없습니다.
 
 Node.js 22 이상을 권장합니다.
 
@@ -23,6 +23,24 @@ npm start
 ```
 
 같은 컴퓨터에서 브라우저 창 두 개를 열고 한쪽에서 방을 만든 뒤, 다른 쪽에서 6자리 초대 코드로 입장하면 테스트할 수 있습니다.
+
+## Cloudflare 무료 플랜 온라인 배포
+
+온라인 버전은 Pages에 정적 파일만 올리는 방식이 아니라 **Workers 정적 자산 + 방별 Durable Object + 표준 WebSocket**으로 동작합니다. 따라서 서로 다른 네트워크의 두 기기가 같은 `workers.dev` 주소에 접속해 초대 코드로 대전할 수 있습니다.
+
+평소처럼 이 저장소를 GitHub에 push한 뒤 Cloudflare 대시보드에서 한 번만 저장소를 연결하면 됩니다.
+
+```text
+Build command   npm run build
+Deploy command  npx wrangler deploy
+Root directory  /
+```
+
+- 무료 플랜에서 사용할 수 있도록 `DuelRoom`을 SQLite 기반 Durable Object로 등록했습니다.
+- `npm run build:cloudflare`가 `public/`과 브라우저에서 필요한 `shared/` 모듈을 `dist/`에 모읍니다.
+- 로컬 BAT는 기존 Socket.IO 개발 서버를 사용하고, Cloudflare 빌드는 같은 UI를 네이티브 WebSocket으로 자동 전환합니다.
+- Cloudflare가 GitHub 저장소를 직접 읽으므로 별도 GitHub Actions나 GitHub secret은 필요하지 않습니다.
+- 저장소 연결 화면은 [Cloudflare 배포 안내](docs/CLOUDFLARE_DEPLOYMENT.md)를 참고하세요.
 
 ## 준비실
 
@@ -71,6 +89,7 @@ npm run test:coverage
 ```text
 public/   준비실 UI, 쿠키 주문 저장, 한국어 IME 입력, Canvas 렌더러
 server/   방·로브 예약·카운트다운·Socket.IO 서버 권한 경기 루프
+worker/   Cloudflare 방별 Durable Object, WebSocket 서버 권한 경기 루프
 shared/   주문 등급, 타자 판정, 사이드뷰 물리와 전투 규칙
 tests/    단위·통합·보안·실행기 테스트
 docs/     GDD, 사용자 여정, 아키텍처, 상세 제작 로그

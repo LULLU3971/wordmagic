@@ -11,6 +11,7 @@ import {
   saveStoredSpell,
 } from './spell-storage.js';
 import { createDuelRenderer } from './renderer.js';
+import { createRealtimeClient } from './realtime-client.js';
 
 const PLAYER_NAME_KEY = 'typing-duel-player-name';
 const EQUIPPED_SPELLS_KEY = 'typing-duel-equipped-spells';
@@ -183,7 +184,7 @@ function createTextElement(documentRef, tagName, text, className = '') {
 export function bootTypingDuel(documentRef = document, windowRef = window) {
   const $ = (selector) => documentRef.querySelector(selector);
   const canvas = $('#game-canvas');
-  if (!canvas || typeof windowRef.io !== 'function') return null;
+  if (!canvas) return null;
 
   const screens = [...documentRef.querySelectorAll('[data-screen]')];
   const motionPreference = windowRef.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -192,7 +193,7 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     ? Boolean(motionPreference?.matches)
     : storedMotion === 'true';
   const renderer = createDuelRenderer(canvas, { reducedMotion: initialReducedMotion });
-  const socket = windowRef.io({ transports: ['websocket', 'polling'] });
+  const socket = createRealtimeClient({ windowRef });
 
   const state = {
     room: null,
@@ -247,7 +248,8 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
   }
 
   function emitAck(event, payload = {}) {
-    if (!socket.connected) {
+    const bootstrapsRoom = event === 'create-room' || event === 'join-room';
+    if (!socket.connected && !bootstrapsRoom) {
       return Promise.resolve({ ok: false, error: '서버에 연결된 뒤 다시 시도해 주세요.' });
     }
     const requestEpoch = state.roomEpoch;
@@ -1098,6 +1100,9 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     windowRef.requestAnimationFrame(frame);
   }
 
+  if (!socket.connected) {
+    setConnectionStatus('방을 만들거나 초대 코드로 온라인 결투에 입장하세요.');
+  }
   loadSpellLibrary();
   renderSavedSpells();
   renderSpellPreview();
