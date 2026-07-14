@@ -11,6 +11,7 @@
 - `게임 실행.bat`, `scripts/launch-game.js`, `tests/windows-launcher.test.js`는 명령 입력 없이 게임을 여는 실행 경로이므로 보존한다.
 - 온라인은 `worker/index.js`의 Worker + SQLite Durable Object + 네이티브 WebSocket으로 실행되며, GitHub 저장소를 Cloudflare Workers Builds에 연결해 배포한다.
 - Git 원격 저장소는 `https://github.com/LULLU3971/wordmagic.git`이며 Cloudflare에서도 이 저장소의 `main`을 연결한다.
+- 실제 온라인 주소는 `https://typing-magic-duel.psh080618psh.workers.dev`다.
 - 타자 마법 결투 Gate 2는 승인·커밋까지 완료됐다. 현재 BAT 호환성 수정은 아직 커밋하지 않았다.
 - 초기 GDD에는 2선승제가 적혀 있지만 실제 서버는 90초 단판이다. 문서나 UI에서 구현된 것처럼 표현하지 않는다.
 

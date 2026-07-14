@@ -46,7 +46,7 @@ Cloudflare가 빌드용 API 토큰을 자동 생성하므로 GitHub 저장소에
 
 ## 3. 온라인 확인
 
-배포가 끝나면 Cloudflare가 표시하는 `https://typing-magic-duel.<계정>.workers.dev` 주소를 연다.
+현재 배포 주소인 `https://typing-magic-duel.psh080618psh.workers.dev`를 연다.
 
 1. 첫 번째 기기에서 방을 만들고 6자리 코드를 확인한다.
 2. 다른 네트워크의 두 번째 기기에서 같은 주소를 열고 코드로 입장한다.

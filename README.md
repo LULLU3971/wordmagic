@@ -28,6 +28,8 @@ npm start
 
 온라인 버전은 Pages에 정적 파일만 올리는 방식이 아니라 **Workers 정적 자산 + 방별 Durable Object + 표준 WebSocket**으로 동작합니다. 따라서 서로 다른 네트워크의 두 기기가 같은 `workers.dev` 주소에 접속해 초대 코드로 대전할 수 있습니다.
 
+온라인 플레이: [typing-magic-duel.psh080618psh.workers.dev](https://typing-magic-duel.psh080618psh.workers.dev)
+
 평소처럼 이 저장소를 GitHub에 push한 뒤 Cloudflare 대시보드에서 한 번만 저장소를 연결하면 됩니다.
 
 ```text
