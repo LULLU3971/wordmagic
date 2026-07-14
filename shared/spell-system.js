@@ -29,6 +29,47 @@ const GRADE_STATS = Object.freeze({
   mythic: Object.freeze({ manaCost: 58, damage: 68, visualScale: 2.55, projectileSpeed: 365 }),
 });
 
+// Rendering is selected from trusted spell metadata, not from client-supplied
+// visual fields. A stable hash lets two spells of the same grade and element
+// still look different while every client renders the same spectacle.
+export const SPELL_PRESENTATION_POOLS = deepFreeze({
+  minor: {
+    fire: ['ember-orb'],
+    water: ['aqua-orb'],
+    wind: ['gale-orb'],
+    earth: ['stone-orb'],
+    lightning: ['spark-orb'],
+  },
+  standard: {
+    fire: ['flame-lance', 'ember-volley'],
+    water: ['tidal-ring', 'water-lance'],
+    wind: ['wind-blade', 'gust-ring'],
+    earth: ['stone-burst', 'crystal-shot'],
+    lightning: ['storm-bolt', 'arc-chain'],
+  },
+  advanced: {
+    fire: ['meteor', 'flame-pillar'],
+    water: ['geyser', 'tidal-surge'],
+    wind: ['cyclone', 'razor-tempest'],
+    earth: ['ground-spikes'],
+    lightning: ['sky-laser'],
+  },
+  grand: {
+    fire: ['meteor-shower', 'flame-pillar'],
+    water: ['maelstrom', 'geyser'],
+    wind: ['tempest', 'cyclone'],
+    earth: ['ground-spikes', 'fault-line'],
+    lightning: ['sky-laser', 'thunder-cage'],
+  },
+  mythic: {
+    fire: ['meteor-shower'],
+    water: ['maelstrom'],
+    wind: ['tempest'],
+    earth: ['ground-spikes'],
+    lightning: ['sky-laser'],
+  },
+});
+
 const segmenter = typeof Intl?.Segmenter === 'function'
   ? new Intl.Segmenter('ko', { granularity: 'grapheme' })
   : null;
@@ -137,6 +178,15 @@ export function deriveSpellStats(incantationOrAnalysis) {
   return Object.freeze({ grade, ...GRADE_STATS[grade] });
 }
 
+export function deriveSpellPresentation(spell = {}) {
+  const grade = SPELL_GRADES.includes(spell.grade) ? spell.grade : 'minor';
+  const element = ELEMENTS.includes(spell.element) ? spell.element : 'wind';
+  const pool = SPELL_PRESENTATION_POOLS[grade][element];
+  const seed = [spell.id, spell.name, spell.incantation, element, grade].join('|');
+  const index = Number.parseInt(fnv1a(seed), 36) % pool.length;
+  return pool[index];
+}
+
 export function validateSpell(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, value: null, errors: [error('spell_type', 'spell', '주문은 객체여야 합니다. (spell must be an object)')] };
@@ -181,11 +231,13 @@ export function validateSpell(raw) {
 
   const stats = deriveSpellStats(analysis);
   const id = normalizeSpellId(raw.id, `${name}|${element}|${incantation}`);
+  const presentation = deriveSpellPresentation({ id, name, element, incantation, grade: stats.grade });
   const value = Object.freeze({
     id,
     name,
     element,
     incantation,
+    presentation,
     ...analysis,
     ...stats,
   });

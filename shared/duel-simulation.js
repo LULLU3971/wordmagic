@@ -1,9 +1,10 @@
 import { cloneDuelArena } from './arena-data.js';
+import { deriveSpellPresentation } from './spell-system.js';
 
 const PLAYER_WIDTH = 44;
 const PLAYER_HEIGHT = 64;
 const RUN_SPEED = 260;
-const JUMP_SPEED = 660;
+const JUMP_SPEED = 720;
 const GRAVITY = 1900;
 const MAX_FALL_SPEED = 980;
 const DASH_SPEED = 650;
@@ -12,6 +13,7 @@ const DASH_COOLDOWN = 1.25;
 const PHYSICS_STEP = 1 / 120;
 const MAX_STEP_SECONDS = 5;
 const BURN_TICK_SECONDS = 0.5;
+const DEFAULT_ROUND_SECONDS = 180;
 
 const ELEMENTS = new Set(['fire', 'water', 'wind', 'earth', 'lightning']);
 
@@ -29,6 +31,14 @@ export const GRADE_VISUALS = Object.freeze({
   advanced: Object.freeze({ radius: 21, visualScale: 1.4, projectileSpeed: 450 }),
   grand: Object.freeze({ radius: 28, visualScale: 1.85, projectileSpeed: 420 }),
   mythic: Object.freeze({ radius: 38, visualScale: 2.5, projectileSpeed: 380 }),
+});
+
+const GRADE_EFFECT_LIFE = Object.freeze({
+  minor: 0.35,
+  standard: 0.45,
+  advanced: 0.62,
+  grand: 0.78,
+  mythic: 0.95,
 });
 
 const GRADE_ALIASES = Object.freeze({
@@ -60,6 +70,13 @@ function normalizeSpell(spell, fallbackId = '') {
   const visual = GRADE_VISUALS[grade];
   const suppliedScale = finiteNumber(spell.visualScale, visual.visualScale);
   const visualScale = clamp(suppliedScale, 0.5, 4);
+  const presentation = deriveSpellPresentation({
+    id,
+    name: spell.name,
+    incantation: spell.incantation,
+    element: spell.element,
+    grade,
+  });
   return Object.freeze({
     id,
     name: String(spell.name ?? id),
@@ -75,6 +92,7 @@ function normalizeSpell(spell, fallbackId = '') {
     ),
     visualScale,
     radius: visual.radius * (visualScale / visual.visualScale),
+    presentation,
     robeId: spell.robeId ?? null,
   });
 }
@@ -111,10 +129,15 @@ function runtimePlayer(player, spawn, index) {
     maxMana,
     state: 'mobile',
     castingSpellId: null,
+    castingElement: null,
+    castingGrade: null,
+    castingPresentation: null,
+    castingVisualScale: null,
     dashCooldown: 0,
     dashRemaining: 0,
     dashLatched: false,
     jumpLatched: false,
+    cancelLatched: false,
     stunRemaining: 0,
     slowRemaining: 0,
     burnRemaining: 0,
@@ -143,7 +166,11 @@ export function createDuelSimulation(players = [], options = {}) {
   }
 
   const arena = cloneDuelArena();
-  const roundSeconds = clamp(finiteNumber(options.roundSeconds, 90), 0.05, 600);
+  const roundSeconds = clamp(
+    finiteNumber(options.roundSeconds, DEFAULT_ROUND_SECONDS),
+    0.05,
+    600,
+  );
   return {
     arena,
     players: players.map((player, index) => runtimePlayer(player, arena.spawns[index], index)),
@@ -164,10 +191,18 @@ export function createDuelSimulation(players = [], options = {}) {
   };
 }
 
+function clearCastingMetadata(player) {
+  player.castingSpellId = null;
+  player.castingElement = null;
+  player.castingGrade = null;
+  player.castingPresentation = null;
+  player.castingVisualScale = null;
+}
+
 function setMobile(player) {
   if (player.state === 'defeated') return;
   player.state = 'mobile';
-  player.castingSpellId = null;
+  clearCastingMetadata(player);
 }
 
 function beginCast(state, player, spellId) {
@@ -186,6 +221,10 @@ function beginCast(state, player, spellId) {
   }
   player.state = 'casting';
   player.castingSpellId = spellId;
+  player.castingElement = spell.element;
+  player.castingGrade = spell.grade;
+  player.castingPresentation = spell.presentation;
+  player.castingVisualScale = spell.visualScale;
   player.velocityX = 0;
   player.dashRemaining = 0;
   recordEvent(state, { type: 'cast-started', playerId: player.id, spellId });
@@ -200,7 +239,7 @@ function beginMeditation(state, player) {
     return false;
   }
   player.state = 'meditating';
-  player.castingSpellId = null;
+  clearCastingMetadata(player);
   player.velocityX = 0;
   player.dashRemaining = 0;
   recordEvent(state, { type: 'meditation-started', playerId: player.id });
@@ -208,8 +247,10 @@ function beginMeditation(state, player) {
 }
 
 function processInputTransition(state, player, input) {
+  const cancelPressed = Boolean(input.cancel) && !player.cancelLatched;
+  player.cancelLatched = Boolean(input.cancel);
   if (player.state === 'defeated' || player.state === 'stunned') return;
-  if (input.cancel && (player.state === 'casting' || player.state === 'meditating')) {
+  if (cancelPressed && (player.state === 'casting' || player.state === 'meditating')) {
     recordEvent(state, { type: 'typing-cancelled', playerId: player.id, mode: player.state });
     setMobile(player);
     return;
@@ -243,7 +284,7 @@ export function failDuelMeditation(state, playerId, cooldownSeconds = 5) {
     return { ok: false, reason: 'not-meditating' };
   }
   player.state = 'mobile';
-  player.castingSpellId = null;
+  clearCastingMetadata(player);
   player.meditationCooldown = Math.max(
     player.meditationCooldown,
     clamp(finiteNumber(cooldownSeconds, 5), 0, 60),
@@ -296,6 +337,7 @@ export function completeDuelCast(state, playerId, spellId) {
     direction,
     radius,
     visualScale: spell.visualScale,
+    presentation: spell.presentation,
     damage: spell.damage,
     manaCost: spell.manaCost,
   });
@@ -308,11 +350,17 @@ export function completeDuelCast(state, playerId, spellId) {
     y,
     radius: radius * 1.4,
     visualScale: spell.visualScale,
-    life: 0.35,
+    presentation: spell.presentation,
+    groundY: player.y + player.height,
+    life: GRADE_EFFECT_LIFE[spell.grade],
   });
   setMobile(player);
   recordEvent(state, {
-    type: 'spell-fired', playerId: player.id, spellId, projectileId,
+    type: 'spell-fired',
+    playerId: player.id,
+    spellId,
+    projectileId,
+    presentation: spell.presentation,
   });
   return { ok: true, projectileId };
 }
@@ -328,7 +376,7 @@ function circleIntersectsPlayer(projectile, player) {
 function defeatPlayer(state, player) {
   player.hp = 0;
   player.state = 'defeated';
-  player.castingSpellId = null;
+  clearCastingMetadata(player);
   player.velocityX = 0;
   player.velocityY = 0;
   player.dashRemaining = 0;
@@ -375,7 +423,7 @@ function applyElementEffect(state, projectile, target) {
     case 'earth':
       if (target.state !== 'defeated') {
         target.state = 'stunned';
-        target.castingSpellId = null;
+        clearCastingMetadata(target);
         target.stunRemaining = Math.max(target.stunRemaining, 0.55);
         target.velocityX = 0;
       }
@@ -398,11 +446,13 @@ function hitWithProjectile(state, projectile, target) {
     targetId: target.id,
     element: projectile.element,
     grade: projectile.grade,
-    x: projectile.x,
-    y: projectile.y,
+    x: target.x + target.width / 2,
+    y: target.y + target.height * 0.5,
+    groundY: target.y + target.height,
     radius: projectile.radius * 1.8,
     visualScale: projectile.visualScale,
-    life: 0.45,
+    presentation: projectile.presentation,
+    life: GRADE_EFFECT_LIFE[projectile.grade] + 0.15,
   });
   recordEvent(state, {
     type: 'projectile-hit',

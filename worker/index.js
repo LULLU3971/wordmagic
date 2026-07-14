@@ -22,6 +22,11 @@ import {
   failDuelMeditation,
   stepDuelSimulation,
 } from '../shared/duel-simulation.js';
+import {
+  createLobbyPasswordVerifier,
+  toPublicLobbyRecord,
+  verifyLobbyPasswordVerifier,
+} from './lobby-security.js';
 
 const ROOM_CAPACITY = 2;
 const ROOM_CODE_LENGTH = 6;
@@ -30,10 +35,15 @@ const MAX_ROOM_CREATE_ATTEMPTS = 16;
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_EVENT_NAME_LENGTH = 64;
 const MAX_REQUEST_ID_LENGTH = 64;
+const MAX_LOBBY_TITLE_LENGTH = 40;
+const MAX_LOBBY_PASSWORD_LENGTH = 64;
+const MAX_LISTED_LOBBIES = 100;
 const COUNTDOWN_MS = 3000;
 const DISCONNECT_GRACE_MS = 5000;
 const RESERVATION_TTL_MS = 30000;
-const FINISHED_SESSION_TTL_MS = 120000;
+const RETURN_TO_LOBBY_DELAY_MS = 5000;
+const LOBBY_ENTRY_TTL_MS = 24 * 60 * 60 * 1000;
+const ROUND_SECONDS = 180;
 const TICK_RATE = 30;
 const TICK_SECONDS = 1 / TICK_RATE;
 const CHECKPOINT_INTERVAL_MS = 1000;
@@ -43,6 +53,7 @@ const EDGE_RATE_WINDOW_MS = 10000;
 const EDGE_RATE_LIMIT = 12;
 const EDGE_RATE_MAX_ENTRIES = 2048;
 const OPEN = 1;
+const LOBBY_DIRECTORY_NAME = 'global';
 
 const textEncoder = new TextEncoder();
 const edgeRateBuckets = new Map();
@@ -101,11 +112,45 @@ async function tokenDigest(token) {
   return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, '0')).join('');
 }
 
+function normalizeLobbyPassword(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'Lobby password must be a string.', 'invalid_lobby_password');
+  }
+  const password = value.normalize('NFC');
+  if (password.length > MAX_LOBBY_PASSWORD_LENGTH) {
+    throw new HttpError(400, 'Lobby password is too long.', 'invalid_lobby_password');
+  }
+  return password;
+}
+
+// Compatibility-only verifier for rooms created before the PBKDF2 format was deployed.
+// A successful check immediately replaces these legacy fields with a PBKDF2 verifier.
+async function legacyLobbyPasswordDigest(password, salt) {
+  return tokenDigest(`wordmagic-lobby-v1\u0000${salt}\u0000${password}`);
+}
+
+function equalDigest(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string' || left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return difference === 0;
+}
+
 function safeName(value) {
   const name = typeof value === 'string'
     ? value.replace(/[\u0000-\u001f\u007f]/g, '').normalize('NFC').trim().slice(0, 12)
     : '';
   return name || 'Player';
+}
+
+function safeLobbyTitle(value, hostName = 'Player') {
+  const title = typeof value === 'string'
+    ? value.replace(/[\u0000-\u001f\u007f]/g, '').normalize('NFC').trim().slice(0, MAX_LOBBY_TITLE_LENGTH)
+    : '';
+  return title || `${safeName(hostName)}'s Lobby`;
 }
 
 function clientIp(request) {
@@ -169,6 +214,10 @@ function roomStub(env, code) {
   return env.ROOMS.get(env.ROOMS.idFromName(code));
 }
 
+function lobbyDirectoryStub(env) {
+  return env.LOBBIES.get(env.LOBBIES.idFromName(LOBBY_DIRECTORY_NAME));
+}
+
 function webSocketUrl(code, token) {
   return `/api/rooms/${encodeURIComponent(code)}/websocket?token=${encodeURIComponent(token)}`;
 }
@@ -190,7 +239,13 @@ async function createRoom(request, env) {
     const response = await roomStub(env, code).fetch('https://room.internal/internal/create', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, name: body.name, ip }),
+      body: JSON.stringify({
+        code,
+        name: body.name,
+        title: body.title ?? body.lobbyName,
+        password: body.password,
+        ip,
+      }),
     });
     if (response.status === 409) continue;
     const payload = await response.json();
@@ -208,10 +263,20 @@ async function joinRoom(request, env, code) {
   const response = await roomStub(env, code).fetch('https://room.internal/internal/join', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: body.name, ip }),
+    body: JSON.stringify({ name: body.name, password: body.password, ip }),
   });
   const payload = await response.json();
   return jsonResponse(withWebSocketUrl(payload), response.status);
+}
+
+async function listLobbies(request, env) {
+  const ip = clientIp(request);
+  if (!allowEdgeRequest(`list:${ip}`)) {
+    throw new HttpError(429, 'Too many lobby list requests. Try again shortly.', 'rate_limited');
+  }
+  const response = await lobbyDirectoryStub(env).fetch('https://lobbies.internal/internal/lobbies');
+  const payload = await response.json();
+  return jsonResponse(payload, response.status);
 }
 
 async function cancelReservation(request, env, code) {
@@ -233,9 +298,22 @@ async function routeApi(request, env, url) {
     if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed.', 'method_not_allowed');
     return jsonResponse({ ok: true, service: 'typing-magic-duel', runtime: 'cloudflare-workers' });
   }
+  if (url.pathname === '/api/lobbies') {
+    if (request.method === 'GET') return listLobbies(request, env);
+    if (request.method === 'POST') return createRoom(request, env);
+    throw new HttpError(405, 'Method not allowed.', 'method_not_allowed');
+  }
   if (url.pathname === '/api/rooms') {
     if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed.', 'method_not_allowed');
     return createRoom(request, env);
+  }
+
+  const lobbyJoinMatch = url.pathname.match(/^\/api\/lobbies\/([^/]+)\/join$/);
+  if (lobbyJoinMatch) {
+    if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed.', 'method_not_allowed');
+    const code = normalizeCode(decodeURIComponent(lobbyJoinMatch[1]));
+    if (!validCode(code)) throw new HttpError(400, 'Invalid lobby id.', 'invalid_lobby_id');
+    return joinRoom(request, env, code);
   }
 
   const match = url.pathname.match(/^\/api\/rooms\/([^/]+)\/(join|websocket|reservation)$/);
@@ -372,6 +450,94 @@ function hydrateSession(session) {
   };
 }
 
+export class LobbyDirectory extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ctx = ctx;
+    this.lobbies = {};
+    this.ready = this.ctx.blockConcurrencyWhile(async () => {
+      const stored = await this.ctx.storage.get('lobbies');
+      this.lobbies = stored && typeof stored === 'object' ? stored : {};
+    });
+  }
+
+  async fetch(request) {
+    await this.ready;
+    const url = new URL(request.url);
+    try {
+      if (url.hostname !== 'lobbies.internal' || url.pathname !== '/internal/lobbies') {
+        throw new HttpError(404, 'Lobby directory route not found.', 'not_found');
+      }
+      if (request.method === 'GET') return await this.listLobbies();
+      if (request.method === 'POST') return await this.upsertLobby(await readJson(request));
+      if (request.method === 'DELETE') return await this.removeLobby(await readJson(request));
+      throw new HttpError(405, 'Method not allowed.', 'method_not_allowed');
+    } catch (error) {
+      console.error('lobby directory request failed', error instanceof Error ? error.message : error);
+      return errorResponse(error);
+    }
+  }
+
+  async listLobbies() {
+    const now = Date.now();
+    let changed = false;
+    for (const [id, lobby] of Object.entries(this.lobbies)) {
+      if (!lobby || now - Number(lobby.updatedAt || 0) > LOBBY_ENTRY_TTL_MS) {
+        delete this.lobbies[id];
+        changed = true;
+      }
+    }
+    if (changed) await this.ctx.storage.put('lobbies', this.lobbies);
+
+    const lobbies = Object.values(this.lobbies)
+      .filter(({ phase }) => phase !== 'playing')
+      .sort((left, right) => Number(left.createdAt) - Number(right.createdAt))
+      .map(toPublicLobbyRecord);
+    return jsonResponse({ ok: true, lobbies });
+  }
+
+  async upsertLobby(payload) {
+    const id = normalizeCode(payload.id);
+    if (!validCode(id)) throw new HttpError(400, 'Invalid lobby id.', 'invalid_lobby_id');
+
+    const existing = this.lobbies[id];
+    if (!existing && Object.keys(this.lobbies).length >= MAX_LISTED_LOBBIES) {
+      const oldest = Object.values(this.lobbies)
+        .sort((left, right) => Number(left.updatedAt) - Number(right.updatedAt))[0];
+      if (oldest?.id) delete this.lobbies[oldest.id];
+    }
+
+    const playerCount = Math.max(0, Math.min(ROOM_CAPACITY, Number(payload.playerCount) || 0));
+    const phase = ['preparing', 'countdown', 'playing', 'finished'].includes(payload.phase)
+      ? payload.phase
+      : 'preparing';
+    this.lobbies[id] = {
+      id,
+      title: safeLobbyTitle(payload.title, payload.hostName),
+      hostName: safeName(payload.hostName),
+      playerCount,
+      connectedPlayers: Math.max(0, Math.min(playerCount, Number(payload.connectedPlayers) || 0)),
+      capacity: ROOM_CAPACITY,
+      locked: Boolean(payload.locked),
+      phase,
+      joinable: phase === 'preparing' && playerCount < ROOM_CAPACITY,
+      createdAt: Number(existing?.createdAt || payload.createdAt || Date.now()),
+      updatedAt: Date.now(),
+    };
+    await this.ctx.storage.put('lobbies', this.lobbies);
+    return jsonResponse({ ok: true });
+  }
+
+  async removeLobby(payload) {
+    const id = normalizeCode(payload.id);
+    if (validCode(id) && this.lobbies[id]) {
+      delete this.lobbies[id];
+      await this.ctx.storage.put('lobbies', this.lobbies);
+    }
+    return jsonResponse({ ok: true });
+  }
+}
+
 export class DuelRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -440,9 +606,14 @@ export class DuelRoom extends DurableObject {
     const code = normalizeCode(payload.code);
     if (!validCode(code)) throw new HttpError(400, 'Invalid room code.', 'invalid_room_code');
     this.assertHttpRate(payload.ip, 'create');
+    const password = normalizeLobbyPassword(payload.password);
+    const passwordVerifier = password ? await createLobbyPasswordVerifier(password) : null;
     const credentials = await this.createPlayer(payload.name);
     this.room = {
       code,
+      title: safeLobbyTitle(payload.title, credentials.player.name),
+      locked: Boolean(password),
+      passwordVerifier,
       hostId: credentials.player.id,
       players: [credentials.player],
       robeStock: createRobeStock(),
@@ -451,10 +622,12 @@ export class DuelRoom extends DurableObject {
       countdownEndsAt: null,
       countdownDurationMs: COUNTDOWN_MS,
       countdownGeneration: 0,
+      returnToLobbyAt: null,
       createdAt: Date.now(),
     };
     await this.persist();
     await this.scheduleNextAlarm();
+    await this.syncDirectory();
     return jsonResponse({
       ok: true,
       code,
@@ -469,8 +642,11 @@ export class DuelRoom extends DurableObject {
     this.assertHttpRate(payload.ip, 'join');
     this.removeExpiredReservations(Date.now());
     if (!this.room) throw new HttpError(404, 'Room reservation expired.', 'room_not_found');
-    if (this.room.phase === 'playing') throw new HttpError(409, 'Room already started.', 'room_started');
+    if (this.room.phase !== 'preparing' && this.room.phase !== 'countdown') {
+      throw new HttpError(409, 'Lobby is not accepting players.', 'room_started');
+    }
     if (this.room.players.length >= ROOM_CAPACITY) throw new HttpError(409, 'Room is full.', 'room_full');
+    await this.verifyLobbyPassword(payload.password);
     this.cancelCountdown();
     const credentials = await this.createPlayer(payload.name);
     this.room.players.push(credentials.player);
@@ -484,6 +660,28 @@ export class DuelRoom extends DurableObject {
       token: credentials.token,
       room: this.clientRoom(credentials.player.id),
     });
+  }
+
+  async verifyLobbyPassword(value) {
+    if (!this.room?.locked) return;
+    const password = normalizeLobbyPassword(value);
+    let verified = await verifyLobbyPasswordVerifier(password, this.room.passwordVerifier);
+
+    // Existing Durable Object state may still contain the old salted SHA-256 fields.
+    // Keep them private, accept them once, then upgrade the stored verifier in place.
+    if (!verified && !this.room.passwordVerifier && this.room.passwordSalt && this.room.passwordHash) {
+      const legacyDigest = await legacyLobbyPasswordDigest(password, this.room.passwordSalt);
+      verified = equalDigest(legacyDigest, this.room.passwordHash);
+      if (verified) {
+        this.room.passwordVerifier = await createLobbyPasswordVerifier(password);
+        delete this.room.passwordSalt;
+        delete this.room.passwordHash;
+      }
+    }
+
+    if (!verified) {
+      throw new HttpError(403, 'Incorrect lobby password.', 'invalid_lobby_password');
+    }
   }
 
   async cancelReservation(payload) {
@@ -503,6 +701,39 @@ export class DuelRoom extends DurableObject {
     }
     await this.manualLeave(player.id);
     return jsonResponse({ ok: true });
+  }
+
+  directoryRecord() {
+    if (!this.room) return null;
+    const host = this.room.players.find(({ id }) => id === this.room.hostId) ?? this.room.players[0];
+    return {
+      id: this.room.code,
+      title: this.room.title,
+      hostName: host?.name ?? 'Player',
+      playerCount: this.room.players.length,
+      connectedPlayers: this.room.players.filter(({ connected }) => connected).length,
+      locked: this.room.locked,
+      phase: this.room.phase,
+      createdAt: this.room.createdAt,
+    };
+  }
+
+  async syncDirectory(removeCode = null) {
+    const id = normalizeCode(removeCode ?? this.room?.code);
+    if (!validCode(id)) return;
+    const removing = Boolean(removeCode);
+    const response = await lobbyDirectoryStub(this.env).fetch('https://lobbies.internal/internal/lobbies', {
+      method: removing ? 'DELETE' : 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(removing ? { id } : this.directoryRecord()),
+    });
+    if (!response.ok) throw new Error(`Lobby directory update failed (${response.status}).`);
+  }
+
+  queueDirectorySync(removeCode = null) {
+    this.ctx.waitUntil(this.syncDirectory(removeCode).catch((error) => {
+      console.error('lobby directory sync failed', error instanceof Error ? error.message : error);
+    }));
   }
 
   async createPlayer(name) {
@@ -742,7 +973,9 @@ export class DuelRoom extends DurableObject {
   }
 
   assertPreparing() {
-    if (!this.room || this.room.phase === 'playing') throw new Error('Room already started.');
+    if (!this.room || (this.room.phase !== 'preparing' && this.room.phase !== 'countdown')) {
+      throw new Error('Room already started.');
+    }
   }
 
   assertCompletePreparation(player) {
@@ -821,7 +1054,7 @@ export class DuelRoom extends DurableObject {
     this.session = {
       id: crypto.randomUUID(),
       code: this.room.code,
-      state: createDuelSimulation(simulationPlayers, { spellCatalog, roundSeconds: 90 }),
+      state: createDuelSimulation(simulationPlayers, { spellCatalog, roundSeconds: ROUND_SECONDS }),
       loadouts,
       inputs: {},
       typing: new Map(),
@@ -833,7 +1066,9 @@ export class DuelRoom extends DurableObject {
     this.room.phase = 'playing';
     this.room.started = true;
     this.room.countdownEndsAt = null;
+    this.room.returnToLobbyAt = null;
     this.sendSessionSnapshots('game-start');
+    this.queueDirectorySync();
     this.startGameLoop();
   }
 
@@ -864,7 +1099,9 @@ export class DuelRoom extends DurableObject {
     if (session.state.status === 'finished') {
       session.finishedAt = now;
       session.resultSent = true;
+      this.room.returnToLobbyAt = now + RETURN_TO_LOBBY_DELAY_MS;
       this.stopGameLoop();
+      this.queueDirectorySync();
       this.ctx.waitUntil(Promise.all([this.persist(), this.scheduleNextAlarm()]));
       return;
     }
@@ -941,7 +1178,7 @@ export class DuelRoom extends DurableObject {
       session.typingPacing.delete(player.id);
       if (!cast.ok) throw new Error('Spell completion is no longer valid.');
       this.sendToPlayer(player.id, 'typing-ended', {
-        reason: 'completed', sessionId: session.id, roomCode: session.code,
+        reason: 'completed', typingId: typing.typingId, sessionId: session.id, roomCode: session.code,
       });
       return { ok: true, completed: true, reset: false, manaGained: 0, typing: null };
     }
@@ -952,7 +1189,7 @@ export class DuelRoom extends DurableObject {
       session.typing.delete(player.id);
       session.typingPacing.delete(player.id);
       this.sendToPlayer(player.id, 'typing-ended', {
-        reason: 'mistake', sessionId: session.id, roomCode: session.code,
+        reason: 'mistake', typingId: typing.typingId, sessionId: session.id, roomCode: session.code,
       });
       return {
         ok: true,
@@ -994,7 +1231,7 @@ export class DuelRoom extends DurableObject {
     session.typingPacing.delete(player.id);
     this.transitionImmediately(player.id, { cancel: true });
     this.sendToPlayer(player.id, 'typing-ended', {
-      reason: 'cancelled', sessionId: session.id, roomCode: session.code,
+      reason: 'cancelled', typingId: typing.typingId, sessionId: session.id, roomCode: session.code,
     });
     return { ok: true };
   }
@@ -1040,20 +1277,25 @@ export class DuelRoom extends DurableObject {
       session.typing.delete(playerId);
       session.typingPacing.delete(playerId);
       this.sendToPlayer(playerId, 'typing-ended', {
-        reason: 'interrupted', sessionId: session.id, roomCode: session.code,
+        reason: 'interrupted', typingId: typing.typingId, sessionId: session.id, roomCode: session.code,
       });
     }
   }
 
   clientRoom(viewerId = null) {
     if (!this.room) return null;
+    const host = this.room.players.find(({ id }) => id === this.room.hostId) ?? this.room.players[0];
     return {
       code: this.room.code,
+      id: this.room.code,
+      title: this.room.title ?? safeLobbyTitle(null, host?.name),
+      locked: Boolean(this.room.locked),
       hostId: this.room.hostId,
       phase: this.room.phase,
       started: this.room.started,
       countdownEndsAt: this.room.countdownEndsAt,
       durationMs: this.room.countdownDurationMs ?? COUNTDOWN_MS,
+      returnToLobbyAt: this.room.returnToLobbyAt ?? null,
       players: this.room.players.map((player) => ({
         id: player.id,
         name: player.name,
@@ -1123,6 +1365,7 @@ export class DuelRoom extends DurableObject {
 
   broadcastLobby() {
     if (!this.room) return;
+    this.queueDirectorySync();
     for (const player of this.room.players) {
       if (player.connected) this.sendToPlayer(player.id, 'lobby-state', this.clientRoom(player.id));
     }
@@ -1271,8 +1514,10 @@ export class DuelRoom extends DurableObject {
         this.session.state.endReason = 'disconnect';
         this.session.finishedAt = Date.now();
         this.session.resultSent = true;
+        this.room.returnToLobbyAt = this.session.finishedAt + RETURN_TO_LOBBY_DELAY_MS;
         this.stopGameLoop();
         this.sendSessionSnapshots();
+        this.queueDirectorySync();
       }
     }
     const index = this.room.players.findIndex(({ id }) => id === playerId);
@@ -1281,9 +1526,11 @@ export class DuelRoom extends DurableObject {
       this.room.players.splice(index, 1);
     }
     if (this.room.players.length === 0) {
+      const removedCode = this.room.code;
       this.stopGameLoop();
       this.room = null;
       this.session = null;
+      this.queueDirectorySync(removedCode);
       return;
     }
     if (this.room.hostId === playerId) this.room.hostId = this.room.players[0].id;
@@ -1338,10 +1585,30 @@ export class DuelRoom extends DurableObject {
       }
     }
     if (this.room.players.length === 0) {
+      const removedCode = this.room.code;
       this.room = null;
       this.session = null;
       this.stopGameLoop();
+      this.queueDirectorySync(removedCode);
     }
+  }
+
+  returnRoomToLobby() {
+    if (!this.room || this.session?.state?.status !== 'finished') return;
+    this.stopGameLoop();
+    this.session = null;
+    this.room.phase = 'preparing';
+    this.room.started = false;
+    this.room.countdownEndsAt = null;
+    this.room.returnToLobbyAt = null;
+    this.room.countdownGeneration += 1;
+    for (const player of this.room.players) player.ready = false;
+    for (const player of this.room.players) {
+      if (player.connected) {
+        this.sendToPlayer(player.id, 'rematch-ready', this.clientRoom(player.id));
+      }
+    }
+    this.broadcastLobby();
   }
 
   async alarm() {
@@ -1375,13 +1642,8 @@ export class DuelRoom extends DurableObject {
     }
     if (this.session?.state?.status === 'finished'
       && this.session.finishedAt
-      && this.session.finishedAt + FINISHED_SESSION_TTL_MS <= now) {
-      for (const webSocket of this.ctx.getWebSockets()) {
-        try { webSocket.close(1000, 'Room expired'); } catch { /* already closed */ }
-      }
-      this.stopGameLoop();
-      this.room = null;
-      this.session = null;
+      && this.session.finishedAt + RETURN_TO_LOBBY_DELAY_MS <= now) {
+      this.returnRoomToLobby();
     }
     await this.persist();
     await this.scheduleNextAlarm();
@@ -1395,7 +1657,7 @@ export class DuelRoom extends DurableObject {
       if (!player.connected && player.reservationExpiresAt) deadlines.push(player.reservationExpiresAt);
     }
     if (this.session?.state?.status === 'finished' && this.session.finishedAt) {
-      deadlines.push(this.session.finishedAt + FINISHED_SESSION_TTL_MS);
+      deadlines.push(this.session.finishedAt + RETURN_TO_LOBBY_DELAY_MS);
     }
     if (deadlines.length === 0) {
       await this.ctx.storage.deleteAlarm();

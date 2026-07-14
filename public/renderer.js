@@ -4,6 +4,9 @@ import { ROBE_CATALOG } from '../shared/spell-system.js';
 const TAU = Math.PI * 2;
 const CANVAS_WIDTH = 1280;
 const CANVAS_HEIGHT = 720;
+const ARCANE_ARENA_ASSET_URL = new URL('./assets/arcane-arena.jpg', import.meta.url).href;
+const MAX_RENDERED_PROJECTILES = 36;
+const MAX_RENDERED_EFFECTS = 28;
 
 export const MAX_PROJECTILE_RADIUS = 64;
 export const MAX_EFFECT_RADIUS = 96;
@@ -106,6 +109,24 @@ function gradeVisual(value) {
   return GRADE_VISUALS[normalizeGrade(value)];
 }
 
+function gradeTier(value) {
+  return ['minor', 'standard', 'advanced', 'grand', 'mythic'].indexOf(normalizeGrade(value)) + 1;
+}
+
+function presentationFamily(value) {
+  const presentation = String(value ?? '').toLowerCase();
+  if (presentation.includes('sky-laser')) return 'sky-laser';
+  if (presentation.includes('ground-spikes') || presentation.includes('fault-line')
+    || presentation.includes('crystal-eruption')) return 'ground-spikes';
+  if (presentation.includes('meteor')) return 'meteor';
+  if (presentation.includes('geyser') || presentation.includes('tidal-surge')) return 'geyser';
+  if (presentation.includes('maelstrom') || presentation.includes('cyclone')
+    || presentation.includes('tempest')) return 'vortex';
+  if (presentation.includes('flame-pillar')) return 'flame-pillar';
+  if (presentation.includes('thunder-cage') || presentation.includes('arc-chain')) return 'lightning';
+  return 'burst';
+}
+
 function visualScale(value, grade) {
   return clamp(finiteNumber(value, grade.scale), 0.5, 3.2);
 }
@@ -126,12 +147,46 @@ function effectRadius(effect) {
   return clamp(Math.max(9, gradeRadius, suppliedRadius), 9, MAX_EFFECT_RADIUS);
 }
 
-function drawBackdrop(context) {
+function createBackdropImage() {
+  if (typeof Image !== 'function') return null;
+  try {
+    const image = new Image();
+    image.decoding = 'async';
+    image.src = ARCANE_ARENA_ASSET_URL;
+    return image;
+  } catch {
+    return null;
+  }
+}
+
+function drawBackdrop(context, backdropImage) {
+  const assetReady = Boolean(
+    backdropImage
+    && backdropImage.complete
+    && finiteNumber(backdropImage.naturalWidth, 0) > 0
+    && typeof context.drawImage === 'function'
+  );
+
   context.fillStyle = '#080b1b';
   context.fillRect(-12, -12, CANVAS_WIDTH + 24, CANVAS_HEIGHT + 24);
 
+  if (assetReady) {
+    context.save();
+    context.globalAlpha = 0.74;
+    context.drawImage(backdropImage, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    context.restore();
+    context.save();
+    context.globalAlpha = 0.46;
+    context.fillStyle = '#07091b';
+    context.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    context.restore();
+  }
+
+  context.save();
+  context.globalAlpha = assetReady ? 0.55 : 1;
   context.fillStyle = '#111836';
   context.fillRect(0, 430, CANVAS_WIDTH, 290);
+  context.restore();
 
   context.save();
   context.globalAlpha = 0.16;
@@ -162,10 +217,11 @@ function drawBackdrop(context) {
   context.arc(CANVAS_WIDTH / 2, 370, 118, 0, TAU);
   context.stroke();
   context.restore();
+  return assetReady;
 }
 
-function drawArena(context, arena) {
-  drawBackdrop(context);
+function drawArena(context, arena, backdropImage) {
+  const backdropAssetReady = drawBackdrop(context, backdropImage);
 
   const floor = arena?.floor && typeof arena.floor === 'object'
     ? arena.floor
@@ -205,11 +261,51 @@ function drawArena(context, arena) {
     }
     context.restore();
   }
+  return backdropAssetReady;
 }
 
-function drawCastingState(context, player, width, height, element) {
+function drawCastingState(context, player, width, height, element, reducedMotion, tick) {
   if (player.state !== 'casting' && player.state !== 'meditating') return;
   const color = player.state === 'meditating' ? '#b5a7ff' : ELEMENT_COLORS[element];
+  const accent = player.state === 'meditating' ? '#eee8ff' : ELEMENT_ACCENTS[element];
+  const grade = gradeVisual(player.castingGrade);
+  const tier = gradeTier(player.castingGrade);
+  const scale = visualScale(player.castingVisualScale, grade);
+  const sealRadius = clamp(28 + tier * 6 + scale * 5, 32, 72);
+  const progress = clamp(finiteNumber(player.castingProgress, 0), 0, 1);
+
+  // The floor seal communicates that the player is locked into an incantation.
+  // Reduced-motion mode keeps the same readable state with one static ring.
+  context.save();
+  context.translate(0, height + 3);
+  context.scale(1, 0.34);
+  if (!reducedMotion) context.rotate((tick * 0.008 + progress * 0.35) * (tier % 2 ? 1 : -1));
+  const sealRings = reducedMotion ? 1 : Math.min(4, Math.max(2, tier));
+  for (let index = 0; index < sealRings; index += 1) {
+    context.globalAlpha = 0.25 + progress * 0.35 - index * 0.035;
+    context.strokeStyle = index % 2 === 0 ? color : accent;
+    context.lineWidth = Math.max(2, 4 - index * 0.6);
+    context.setLineDash(index === 1 ? [8, 5] : []);
+    context.beginPath();
+    context.arc(0, 0, sealRadius * (1 - index * 0.15), 0, TAU);
+    context.stroke();
+  }
+  context.setLineDash([]);
+  if (!reducedMotion) {
+    const spokes = Math.min(10, 4 + tier * 2);
+    context.globalAlpha = 0.44 + progress * 0.25;
+    context.strokeStyle = accent;
+    context.lineWidth = 2;
+    for (let index = 0; index < spokes; index += 1) {
+      const angle = (index / spokes) * TAU;
+      context.beginPath();
+      context.moveTo(Math.cos(angle) * sealRadius * 0.5, Math.sin(angle) * sealRadius * 0.5);
+      context.lineTo(Math.cos(angle) * sealRadius * 0.88, Math.sin(angle) * sealRadius * 0.88);
+      context.stroke();
+    }
+  }
+  context.restore();
+
   context.save();
   context.globalAlpha = 0.42;
   context.strokeStyle = color;
@@ -222,7 +318,7 @@ function drawCastingState(context, player, width, height, element) {
   context.restore();
 }
 
-function drawPlayer(context, player, viewerId) {
+function drawPlayer(context, player, viewerId, reducedMotion, tick) {
   if (!player || typeof player !== 'object') return false;
   const x = finiteNumber(player.x, Number.NaN);
   const y = finiteNumber(player.y, Number.NaN);
@@ -255,7 +351,7 @@ function drawPlayer(context, player, viewerId) {
     context.restore();
   }
 
-  drawCastingState(context, player, width, height, castElement);
+  drawCastingState(context, player, width, height, castElement, reducedMotion, tick);
 
   context.fillStyle = '#f2c4a2';
   context.strokeStyle = '#201b31';
@@ -301,6 +397,75 @@ function drawPlayer(context, player, viewerId) {
   return true;
 }
 
+function drawProjectileSignature(context, projectile, family, color, accent, radius, reducedMotion) {
+  const x = projectile.x;
+  const y = projectile.y;
+  const direction = finiteNumber(projectile.direction, finiteNumber(projectile.velocityX, 1)) < 0
+    ? -1
+    : 1;
+
+  if (family === 'meteor' || family === 'flame-pillar') {
+    context.save();
+    context.globalAlpha = 0.58;
+    context.fillStyle = accent;
+    context.beginPath();
+    context.moveTo(x - direction * radius * (reducedMotion ? 1.35 : 2.8), y - radius * 0.7);
+    context.lineTo(x - direction * radius * 0.25, y);
+    context.lineTo(x - direction * radius * (reducedMotion ? 1.35 : 2.8), y + radius * 0.7);
+    context.closePath();
+    context.fill();
+    context.restore();
+    return;
+  }
+
+  if (family === 'ground-spikes') {
+    context.save();
+    context.globalAlpha = 0.8;
+    context.fillStyle = accent;
+    context.strokeStyle = color;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(x + direction * radius * 1.15, y);
+    context.lineTo(x - direction * radius * 0.35, y - radius * 0.72);
+    context.lineTo(x - direction * radius * 0.82, y);
+    context.lineTo(x - direction * radius * 0.35, y + radius * 0.72);
+    context.closePath();
+    context.fill();
+    context.stroke();
+    context.restore();
+    return;
+  }
+
+  if (family === 'sky-laser' || family === 'lightning') {
+    context.save();
+    context.globalAlpha = 0.9;
+    context.strokeStyle = accent;
+    context.lineWidth = Math.max(2, radius * 0.18);
+    context.beginPath();
+    context.moveTo(x - direction * radius * 1.15, y - radius * 0.35);
+    context.lineTo(x - direction * radius * 0.45, y + radius * 0.18);
+    context.lineTo(x + direction * radius * 0.05, y - radius * 0.12);
+    context.lineTo(x + direction * radius * 0.8, y + radius * 0.28);
+    context.stroke();
+    context.restore();
+    return;
+  }
+
+  if (family === 'vortex' || family === 'geyser') {
+    const ringCount = reducedMotion ? 1 : 3;
+    for (let index = 0; index < ringCount; index += 1) {
+      context.save();
+      context.globalAlpha = 0.55 - index * 0.11;
+      context.strokeStyle = index % 2 ? color : accent;
+      context.lineWidth = 2.5;
+      context.beginPath();
+      context.arc(x, y, radius * (0.65 + index * 0.22), index * 0.7, Math.PI + index * 0.7);
+      context.stroke();
+      context.restore();
+    }
+  }
+}
+
 function drawProjectile(context, projectile, reducedMotion, tick) {
   if (!projectile || typeof projectile !== 'object') return { drawn: false, particles: 0, radius: 0 };
   const x = finiteNumber(projectile.x, Number.NaN);
@@ -316,6 +481,7 @@ function drawProjectile(context, projectile, reducedMotion, tick) {
   const radius = projectileRadius(projectile);
   const ringCount = reducedMotion ? Math.min(1, grade.rings) : grade.rings;
   const requestedParticles = reducedMotion ? Math.min(1, grade.particles) : grade.particles;
+  const family = presentationFamily(projectile.presentation);
   const direction = finiteNumber(projectile.direction, finiteNumber(projectile.velocityX, 1)) < 0
     ? -1
     : 1;
@@ -330,6 +496,16 @@ function drawProjectile(context, projectile, reducedMotion, tick) {
   context.closePath();
   context.fill();
   context.restore();
+
+  drawProjectileSignature(
+    context,
+    projectile,
+    family,
+    color,
+    accent,
+    radius,
+    reducedMotion,
+  );
 
   context.save();
   context.fillStyle = color;
@@ -389,12 +565,181 @@ function drawProjectile(context, projectile, reducedMotion, tick) {
   return { drawn: true, particles: requestedParticles, radius };
 }
 
+function drawPresentationSpectacle(context, effect, reducedMotion, tick, radius, color, accent) {
+  if (effect.type !== 'impact') return { drawn: false, family: null };
+  const family = presentationFamily(effect.presentation);
+  if (family === 'burst') return { drawn: false, family };
+
+  const x = finiteNumber(effect.x, 0);
+  const y = finiteNumber(effect.y, 0);
+  const groundY = clamp(finiteNumber(effect.groundY, y + radius * 0.65), 0, CANVAS_HEIGHT);
+  const tier = gradeTier(effect.grade);
+  const life = clamp(finiteNumber(effect.life, 0.5), 0.08, 1.2);
+  const pulse = reducedMotion ? 1 : 0.88 + Math.sin(tick * 0.12) * 0.12;
+
+  if (family === 'sky-laser') {
+    const beamWidth = clamp(radius * (0.24 + tier * 0.07) * pulse, 12, 70);
+    context.save();
+    context.globalAlpha = 0.16 + life * 0.3;
+    context.fillStyle = color;
+    context.fillRect(x - beamWidth, -12, beamWidth * 2, groundY + 12);
+    context.globalAlpha = 0.42 + life * 0.3;
+    context.fillStyle = accent;
+    context.fillRect(x - beamWidth * 0.28, -12, beamWidth * 0.56, groundY + 12);
+    context.restore();
+
+    const forks = reducedMotion ? 1 : Math.min(5, tier);
+    for (let index = 0; index < forks; index += 1) {
+      const offset = (index - (forks - 1) / 2) * beamWidth * 0.55;
+      context.save();
+      context.globalAlpha = 0.35 + life * 0.25;
+      context.strokeStyle = index % 2 ? accent : color;
+      context.lineWidth = 2 + tier * 0.3;
+      context.beginPath();
+      context.moveTo(x + offset, 0);
+      context.lineTo(x - offset * 0.35, groundY * 0.34);
+      context.lineTo(x + offset * 0.55, groundY * 0.67);
+      context.lineTo(x - offset * 0.2, groundY);
+      context.stroke();
+      context.restore();
+    }
+    return { drawn: true, family };
+  }
+
+  if (family === 'ground-spikes') {
+    const count = reducedMotion ? 3 : Math.min(15, 5 + tier * 2);
+    const spread = radius * (1.1 + tier * 0.16);
+    for (let index = 0; index < count; index += 1) {
+      const ratio = count === 1 ? 0.5 : index / (count - 1);
+      const baseX = x - spread + ratio * spread * 2;
+      const centerBias = 1 - Math.abs(ratio - 0.5) * 1.15;
+      const spikeHeight = radius * (0.65 + centerBias * (0.7 + tier * 0.12)) * pulse;
+      const halfWidth = clamp(radius * (0.09 + (index % 3) * 0.025), 4, 16);
+      context.save();
+      context.globalAlpha = 0.34 + life * 0.45;
+      context.fillStyle = index % 2 ? color : accent;
+      context.strokeStyle = color;
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.moveTo(baseX - halfWidth, groundY);
+      context.lineTo(baseX, groundY - spikeHeight);
+      context.lineTo(baseX + halfWidth, groundY);
+      context.closePath();
+      context.fill();
+      context.stroke();
+      context.restore();
+    }
+    return { drawn: true, family };
+  }
+
+  if (family === 'meteor') {
+    const count = reducedMotion ? 2 : Math.min(7, tier + 2);
+    for (let index = 0; index < count; index += 1) {
+      const offset = (index - (count - 1) / 2) * radius * 0.48;
+      const endX = x + offset;
+      const endY = y + Math.abs(offset) * 0.08;
+      context.save();
+      context.globalAlpha = 0.3 + life * 0.42;
+      context.strokeStyle = index % 2 ? color : accent;
+      context.lineWidth = clamp(3 + tier * 0.8 - index * 0.18, 3, 8);
+      context.beginPath();
+      context.moveTo(endX - radius * 1.5, Math.max(-20, endY - radius * 2.9));
+      context.lineTo(endX, endY);
+      context.stroke();
+      context.fillStyle = color;
+      context.beginPath();
+      context.arc(endX, endY, clamp(radius * 0.13, 4, 12), 0, TAU);
+      context.fill();
+      context.restore();
+    }
+    return { drawn: true, family };
+  }
+
+  if (family === 'geyser') {
+    const columns = reducedMotion ? 2 : Math.min(7, tier + 2);
+    for (let index = 0; index < columns; index += 1) {
+      const offset = (index - (columns - 1) / 2) * radius * 0.25;
+      context.save();
+      context.globalAlpha = 0.28 + life * 0.34;
+      context.strokeStyle = index % 2 ? color : accent;
+      context.lineWidth = clamp(radius * 0.09, 3, 9);
+      context.beginPath();
+      context.moveTo(x + offset, groundY);
+      context.quadraticCurveTo(
+        x - offset * 0.5,
+        groundY - radius * (0.7 + tier * 0.18),
+        x + offset * 0.25,
+        groundY - radius * (1.05 + tier * 0.17),
+      );
+      context.stroke();
+      context.restore();
+    }
+    return { drawn: true, family };
+  }
+
+  if (family === 'vortex') {
+    const rings = reducedMotion ? 2 : Math.min(7, tier + 2);
+    for (let index = 0; index < rings; index += 1) {
+      const ringRadius = clamp(radius * (0.48 + index * 0.2), 8, MAX_EFFECT_RADIUS * 1.65);
+      context.save();
+      context.globalAlpha = Math.max(0.16, life * (0.62 - index * 0.055));
+      context.strokeStyle = index % 2 ? color : accent;
+      context.lineWidth = clamp(4.5 - index * 0.35, 1.5, 4.5);
+      context.beginPath();
+      context.arc(x + (index % 2 ? 5 : -5), y, ringRadius, index * 0.42, Math.PI * 1.72 + index * 0.42);
+      context.stroke();
+      context.restore();
+    }
+    return { drawn: true, family };
+  }
+
+  if (family === 'lightning') {
+    const bolts = reducedMotion ? 2 : Math.min(8, tier + 3);
+    for (let index = 0; index < bolts; index += 1) {
+      const angle = (index / bolts) * TAU;
+      const outerX = x + Math.cos(angle) * radius * 1.2;
+      const outerY = y + Math.sin(angle) * radius * 1.1;
+      context.save();
+      context.globalAlpha = 0.32 + life * 0.42;
+      context.strokeStyle = index % 2 ? color : accent;
+      context.lineWidth = clamp(2 + tier * 0.45, 2, 5);
+      context.beginPath();
+      context.moveTo(x, y);
+      context.lineTo((x + outerX) * 0.5 + (index % 2 ? 8 : -8), (y + outerY) * 0.5);
+      context.lineTo(outerX, outerY);
+      context.stroke();
+      context.restore();
+    }
+    return { drawn: true, family };
+  }
+
+  const tongues = reducedMotion ? 3 : Math.min(11, 4 + tier * 2);
+  for (let index = 0; index < tongues; index += 1) {
+    const ratio = tongues === 1 ? 0.5 : index / (tongues - 1);
+    const baseX = x - radius + ratio * radius * 2;
+    const flameHeight = radius * (0.65 + (index % 3) * 0.26 + tier * 0.08) * pulse;
+    context.save();
+    context.globalAlpha = 0.3 + life * 0.42;
+    context.fillStyle = index % 2 ? color : accent;
+    context.beginPath();
+    context.moveTo(baseX - 7, groundY);
+    context.lineTo(baseX + (index % 2 ? 5 : -5), groundY - flameHeight);
+    context.lineTo(baseX + 7, groundY);
+    context.closePath();
+    context.fill();
+    context.restore();
+  }
+  return { drawn: true, family };
+}
+
 function drawEffect(context, effect, reducedMotion, tick) {
-  if (!effect || typeof effect !== 'object') return { drawn: false, particles: 0, radius: 0 };
+  if (!effect || typeof effect !== 'object') {
+    return { drawn: false, particles: 0, radius: 0, spectacle: false };
+  }
   const x = finiteNumber(effect.x, Number.NaN);
   const y = finiteNumber(effect.y, Number.NaN);
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
-    return { drawn: false, particles: 0, radius: 0 };
+    return { drawn: false, particles: 0, radius: 0, spectacle: false };
   }
 
   const element = normalizeElement(effect.element);
@@ -414,6 +759,16 @@ function drawEffect(context, effect, reducedMotion, tick) {
   context.arc(x, y, radius, 0, TAU);
   context.fill();
   context.restore();
+
+  const spectacle = drawPresentationSpectacle(
+    context,
+    effect,
+    reducedMotion,
+    tick,
+    radius,
+    color,
+    accent,
+  );
 
   const ringCount = reducedMotion ? 1 : Math.max(1, grade.rings + 1);
   for (let index = 0; index < ringCount; index += 1) {
@@ -449,7 +804,13 @@ function drawEffect(context, effect, reducedMotion, tick) {
     context.restore();
   }
 
-  return { drawn: true, particles: requestedParticles, radius };
+  return {
+    drawn: true,
+    particles: requestedParticles,
+    radius,
+    spectacle: spectacle.drawn,
+    spectacleFamily: spectacle.family,
+  };
 }
 
 function strongestImpact(effects) {
@@ -492,6 +853,7 @@ export class DuelRenderer {
     this.canvas = canvas;
     this.context = context;
     this.reducedMotion = Boolean(reducedMotion);
+    this.backdropImage = createBackdropImage();
     this.canvas.width = CANVAS_WIDTH;
     this.canvas.height = CANVAS_HEIGHT;
   }
@@ -511,8 +873,8 @@ export class DuelRenderer {
       ? state.arena
       : DUEL_ARENA;
     const players = safeArray(state.players);
-    const projectiles = safeArray(state.projectiles);
-    const effects = safeArray(state.effects);
+    const projectiles = safeArray(state.projectiles).slice(-MAX_RENDERED_PROJECTILES);
+    const effects = safeArray(state.effects).slice(-MAX_RENDERED_EFFECTS);
     const tick = Math.max(0, finiteNumber(state.tick, 0));
     const shake = shakeOffset(effects, this.reducedMotion);
     const context = this.context;
@@ -523,19 +885,23 @@ export class DuelRenderer {
     context.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
     context.save();
     if (shake.applied) context.translate(shake.x, shake.y);
-    drawArena(context, arena);
+    const backdropAssetReady = drawArena(context, arena, this.backdropImage);
 
     let particleCount = 0;
     let maxVisualRadius = 0;
+    let spectacleCount = 0;
+    const spectacleFamilies = new Set();
     for (const effect of effects.filter((entry) => entry?.type === 'cast')) {
       const result = drawEffect(context, effect, this.reducedMotion, tick);
       particleCount += result.particles;
       maxVisualRadius = Math.max(maxVisualRadius, result.radius);
+      if (result.spectacle) spectacleCount += 1;
+      if (result.spectacleFamily) spectacleFamilies.add(result.spectacleFamily);
     }
 
     let playerCount = 0;
     for (const player of players) {
-      if (drawPlayer(context, player, viewerId)) playerCount += 1;
+      if (drawPlayer(context, player, viewerId, this.reducedMotion, tick)) playerCount += 1;
     }
 
     let projectileCount = 0;
@@ -550,6 +916,8 @@ export class DuelRenderer {
       const result = drawEffect(context, effect, this.reducedMotion, tick);
       particleCount += result.particles;
       maxVisualRadius = Math.max(maxVisualRadius, result.radius);
+      if (result.spectacle) spectacleCount += 1;
+      if (result.spectacleFamily) spectacleFamilies.add(result.spectacleFamily);
     }
     context.restore();
 
@@ -559,6 +927,9 @@ export class DuelRenderer {
       particleCount,
       maxVisualRadius,
       shakeApplied: shake.applied,
+      spectacleCount,
+      spectacleFamilies: [...spectacleFamilies],
+      backdropAssetReady,
     };
   }
 }

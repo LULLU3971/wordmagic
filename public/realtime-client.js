@@ -252,14 +252,16 @@ export class RealtimeClient {
     try {
       const origin = resolveOrigin(this.locationRef);
       const roomCode = event === 'join-room'
-        ? String(source.code ?? '').trim().toUpperCase()
+        ? String(source.lobbyId ?? source.id ?? source.code ?? '').trim().toUpperCase()
         : '';
-      if (event === 'join-room' && !roomCode) throw new Error('방 코드를 입력해 주세요.');
+      if (event === 'join-room' && !roomCode) throw new Error('입장할 대기실을 선택해 주세요.');
       const path = event === 'create-room'
-        ? '/api/rooms'
-        : `/api/rooms/${encodeURIComponent(roomCode)}/join`;
+        ? '/api/lobbies'
+        : `/api/lobbies/${encodeURIComponent(roomCode)}/join`;
       const requestBody = { ...source };
       delete requestBody.code;
+      delete requestBody.id;
+      delete requestBody.lobbyId;
       const data = await this.fetchJson(new URL(path, origin).href, requestBody);
 
       const credentials = isObject(data.connection) ? data.connection : data;

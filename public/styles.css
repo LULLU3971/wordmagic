@@ -28,8 +28,10 @@ body {
   overflow-x: hidden;
   color: var(--ink);
   background:
+    linear-gradient(rgba(6, 5, 20, .78), rgba(9, 7, 22, .9)),
     radial-gradient(circle at 18% 12%, rgba(96, 61, 181, .28), transparent 34rem),
     radial-gradient(circle at 82% 88%, rgba(32, 161, 179, .18), transparent 32rem),
+    url("/assets/arcane-arena.jpg") center / cover fixed,
     #090716;
 }
 
@@ -75,7 +77,7 @@ button, select { cursor: pointer; }
 
 .screen--landing {
   display: grid;
-  grid-template-columns: minmax(280px, .8fr) minmax(480px, 1.2fr);
+  grid-template-columns: minmax(280px, .68fr) minmax(560px, 1.32fr);
   align-items: center;
   gap: clamp(2rem, 6vw, 7rem);
   max-width: 1250px;
@@ -90,7 +92,7 @@ button, select { cursor: pointer; }
   letter-spacing: -.08em;
 }
 .hero h1 span { font-weight: 300; color: #d7caef; }
-.hero h1 strong { color: var(--violet-bright); text-shadow: 0 0 48px rgba(159, 122, 234, .45); }
+.hero h1 strong { color: var(--violet-bright); font-size: .72em; white-space: nowrap; text-shadow: 0 0 48px rgba(159, 122, 234, .45); }
 .hero > p:last-child { max-width: 37rem; color: var(--muted); font-size: 1.05rem; line-height: 1.85; }
 
 .eyebrow {
@@ -136,6 +138,36 @@ input:focus, select:focus, textarea:focus { border-color: var(--violet-bright); 
 .field-group--code { grid-template-columns: auto minmax(7rem, 1fr); align-items: center; }
 .field-group--code label { grid-column: 1 / -1; }
 
+.lobby-create-panel, .lobby-browser, .selected-lobby-panel {
+  border: 1px solid rgba(255,255,255,.08);
+  border-radius: 18px;
+  background: rgba(4,3,16,.38);
+  padding: 1rem;
+}
+.lobby-create-panel { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: .8rem; }
+.entry-section-heading { grid-column: 1 / -1; }
+.entry-section-heading > div, .lobby-browser-heading > div { display: flex; align-items: center; gap: .55rem; }
+.entry-section-heading h3, .lobby-browser-heading h3 { margin: 0; }
+.entry-section-heading p { margin: .35rem 0 0 1.9rem; color: var(--muted); font-size: .8rem; }
+.lobby-create-fields { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: .7rem; }
+.optional-label { margin-left: .3rem; color: var(--muted); font-size: .68rem; font-weight: 500; }
+.lobby-browser { min-height: 210px; }
+.lobby-browser-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem; }
+.button--compact { min-height: 34px; padding: .42rem .7rem; font-size: .74rem; }
+.lobby-list { display: grid; gap: .55rem; margin-top: .7rem; max-height: 270px; overflow-y: auto; padding-right: .2rem; }
+.lobby-list-empty { border: 1px dashed rgba(196,167,255,.22); border-radius: 13px; padding: 1.2rem; color: var(--muted); text-align: center; font-size: .78rem; }
+.lobby-list-item { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: .75rem; border: 1px solid rgba(255,255,255,.08); border-radius: 13px; background: rgba(255,255,255,.03); padding: .72rem .8rem; }
+.lobby-list-item:hover { border-color: rgba(196,167,255,.32); background: rgba(159,122,234,.07); }
+.lobby-list-item strong, .lobby-list-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lobby-list-item small { margin-top: .22rem; color: var(--muted); font-size: .7rem; }
+.lobby-list-item__badges { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .4rem; }
+.lobby-list-item__badges span { border-radius: 999px; background: rgba(109,230,255,.09); padding: .18rem .45rem; color: #c9f6ff; font-size: .64rem; }
+.lobby-list-item[data-locked="true"] .lobby-list-item__badges span:first-child { color: var(--gold); background: rgba(255,205,114,.1); }
+.selected-lobby-panel { display: grid; grid-template-columns: minmax(0,1fr) minmax(170px,.7fr) auto; align-items: end; gap: .8rem; border-color: rgba(109,230,255,.28); box-shadow: inset 0 0 30px rgba(109,230,255,.04); }
+.selected-lobby-panel strong, .selected-lobby-panel small { display: block; }
+.selected-lobby-panel small { margin-top: .25rem; color: var(--muted); font-size: .7rem; }
+.selected-lobby-actions { display: flex; gap: .45rem; }
+
 .button {
   min-height: 42px;
   border: 1px solid transparent;
@@ -163,6 +195,8 @@ kbd { border: 1px solid rgba(255,255,255,.16); border-bottom-width: 3px; border-
 .room-code-card span { color: var(--muted); font-size: .72rem; }
 .room-code-card strong { letter-spacing: .16em; color: var(--gold); }
 .room-code-card button { border: 0; background: transparent; color: var(--cyan); font-size: .76rem; }
+.room-title-card strong { max-width: 18rem; overflow: hidden; letter-spacing: 0; text-overflow: ellipsis; white-space: nowrap; }
+.room-title-card small { border-radius: 999px; background: rgba(109,230,255,.09); padding: .22rem .45rem; color: var(--cyan); font-size: .66rem; }
 
 .lobby-grid { display: grid; grid-template-columns: 260px minmax(440px, 1fr) 330px; align-items: start; gap: 1rem; }
 .roster-card, .workshop-card, .robe-shop { padding: 1.25rem; }
@@ -223,6 +257,7 @@ kbd { border: 1px solid rgba(255,255,255,.16); border-bottom-width: 3px; border-
 .incantation-bubble { position: absolute; z-index: 9; left: 50%; bottom: 28%; width: min(520px, 62%); transform: translate(-50%, 0); border: 1px solid rgba(196,167,255,.36); border-radius: 15px; background: rgba(11,8,28,.91); padding: .65rem .8rem; box-shadow: 0 12px 35px rgba(0,0,0,.42), 0 0 24px rgba(159,122,234,.15); pointer-events: none; }
 .incantation-meta { display: flex; justify-content: space-between; gap: .5rem; color: var(--muted); font-size: .68rem; }
 .incantation-meta b { color: var(--gold); }
+.cast-cancel-hint { margin-left: auto; color: #d9d0ed; }
 .incantation-bubble p { max-height: 5.1em; overflow: hidden; margin: .35rem 0 0; font-size: clamp(.78rem, 1.4vw, 1.02rem); font-weight: 700; line-height: 1.7; overflow-wrap: anywhere; }
 #typed-text { color: var(--success); }
 #current-character { border-radius: 4px; color: #151025; background: var(--gold); padding: 0 .08em; }
@@ -248,6 +283,8 @@ kbd { border: 1px solid rgba(255,255,255,.16); border-bottom-width: 3px; border-
 .result-emblem { margin: .8rem auto; color: var(--gold); font-size: 5rem; text-shadow: 0 0 34px var(--gold); }
 .result-card h2 { font-size: 2.2rem; margin: .5rem; }
 .result-card p { color: var(--muted); }
+.rematch-status { border-radius: 10px; background: rgba(109,230,255,.07); padding: .65rem; color: var(--cyan) !important; font-size: .82rem; }
+.result-actions { display: flex; justify-content: center; gap: .6rem; margin-top: 1rem; }
 
 .connection-overlay { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; background: rgba(3,2,10,.78); backdrop-filter: blur(10px); }
 .connection-overlay > div { width: min(420px, calc(100% - 2rem)); border: 1px solid var(--line); border-radius: 20px; background: var(--panel-strong); padding: 1.5rem; text-align: center; }
@@ -272,7 +309,12 @@ kbd { border: 1px solid rgba(255,255,255,.16); border-bottom-width: 3px; border-
   .screen--landing { display: block; }
   .hero { margin: 2rem 0; }
   .hero h1 { font-size: clamp(3.2rem, 20vw, 5.2rem); }
+  .entry-card > .card-heading { gap: .5rem; }
+  .entry-card > .card-heading h2 { font-size: 1.25rem; white-space: nowrap; }
   .entry-action { grid-template-columns: 1fr; }
+  .lobby-create-panel, .selected-lobby-panel { grid-template-columns: 1fr; }
+  .lobby-create-fields { grid-template-columns: 1fr; }
+  .selected-lobby-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .lobby-header { grid-template-columns: auto 1fr; }
   .room-code-card { grid-column: 1 / -1; justify-content: center; }
   .lobby-grid { grid-template-columns: 1fr; }
@@ -286,6 +328,7 @@ kbd { border: 1px solid rgba(255,255,255,.16); border-bottom-width: 3px; border-
   .spell-slot small { display: none; }
   .meditation-status { right: .35rem; bottom: .35rem; }
   .incantation-bubble { width: 86%; bottom: 24%; }
+  .result-actions { flex-direction: column; }
 }
 
 @media (prefers-reduced-motion: reduce) {

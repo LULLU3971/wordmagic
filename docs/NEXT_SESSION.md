@@ -1,32 +1,30 @@
 # 다음 세션 재개 문서
 
-마지막 코드 대조: 2026-07-14 09:45 KST
+마지막 코드 대조: 2026-07-14 13:45 KST
 
 ## 가장 먼저 알아야 할 상태
 
-- 현재 제품은 **1대1 사이드뷰 타자 마법 결투**다. 방 코드, 참가자 목록, 전원 준비와 3초 카운트다운을 사용한다.
+- 현재 제품은 **1대1 사이드뷰 타자 마법 결투**다. 목록형 대기실과 선택 비밀번호, 참가자 목록, 전원 준비와 3초 카운트다운을 사용한다.
 - 현재 Git 배포 브랜치는 `main`이다.
-- 새 결투 변경은 커밋됐고, 현재 작업 트리에는 BAT 실행기 수정과 Cloudflare 무료 플랜 온라인 배포 구현이 있다.
+- 로컬 BAT의 Socket.IO 개발 서버와 Cloudflare 무료 플랜의 Worker 온라인 서버가 같은 UI·게임 규칙을 사용한다.
 - BAT를 다시 실행해 3000번 포트가 이미 사용 중이면 기존 게임을 열고, 다른 프로그램이 사용 중이면 빈 포트로 자동 전환한다.
 - `게임 실행.bat`, `scripts/launch-game.js`, `tests/windows-launcher.test.js`는 명령 입력 없이 게임을 여는 실행 경로이므로 보존한다.
-- 온라인은 `worker/index.js`의 Worker + SQLite Durable Object + 네이티브 WebSocket으로 실행되며, GitHub 저장소를 Cloudflare Workers Builds에 연결해 배포한다.
+- 온라인은 `worker/index.js`의 Worker + `LobbyDirectory`/`DuelRoom` SQLite Durable Objects + 네이티브 WebSocket으로 실행되며, GitHub 저장소를 Cloudflare Workers Builds에 연결해 배포한다.
 - Git 원격 저장소는 `https://github.com/LULLU3971/wordmagic.git`이며 Cloudflare에서도 이 저장소의 `main`을 연결한다.
 - 실제 온라인 주소는 `https://typing-magic-duel.psh080618psh.workers.dev`다.
-- 타자 마법 결투 Gate 2는 승인·커밋까지 완료됐다. 현재 BAT 호환성 수정은 아직 커밋하지 않았다.
-- 초기 GDD에는 2선승제가 적혀 있지만 실제 서버는 90초 단판이다. 문서나 UI에서 구현된 것처럼 표현하지 않는다.
+- 목록형 대기실·재경기·180초 경기·등급별 연출 변경은 로컬과 Cloudflare 양쪽 계약을 함께 검증해야 한다.
+- 초기 GDD에는 2선승제가 적혀 있지만 실제 서버는 180초 단판이다. 종료 결과를 5초 동안 보여 준 뒤 장비를 유지한 같은 대기실로 돌아가 재경기한다.
 
 ## 마지막 자동 검증과 QA
 
-- 2026-07-14 09:45 KST `npm test`: **115/115 통과**, fail/cancel/skip 0.
+- 2026-07-14 13:45 KST `npm test`: **134/134 통과**, fail/cancel/skip 0.
+- `npm run test:coverage`: line **81.74%**, branch **80.18%**, function **95.58%**로 세 항목 모두 80% 이상이다.
 - `npm run build`: Cloudflare 정적 자산 빌드 통과.
-- `npm run check:cloudflare`: Wrangler dry-run 통과, 정적 자산 12개와 `ROOMS` Durable Object·`ASSETS` 바인딩 확인.
-- 마지막 coverage 기준 line **82.84%**, branch **80.28%**, function **94.92%**로 요구한 각 80% 이상을 충족한다.
-- 요구한 line/branch/function 각각 80% 이상을 충족한다.
-- `node --check`로 `public`, `server`, `shared`, `scripts`의 모든 JavaScript가 통과했다.
-- 두 Edge 컨텍스트에서 방 생성부터 타임아웃 승패까지 전체 흐름을 완료했고, 375×667 화면 overflow와 한글 DOM composition 이벤트 경로를 확인했다.
-- axe-core WCAG 2 A/AA 검사에서 랜딩·준비실·경기 화면의 위반은 모두 0건이었다.
-- 깨끗한 페이지의 console/page/network 오류는 0건이며, `npm audit --omit=dev`도 취약점 0건이다.
-- 보안 보강 회귀에는 1-grapheme commit, 세션별 타자 pacing, 오래된 `typingId` 취소 거부, cookie 5개/9,000-byte 상한과 UUID session push 결속이 포함된다.
+- `npx wrangler deploy --dry-run --outdir .wrangler-dist`: 14개 정적 자산과 `ROOMS`, `LOBBIES`, `ASSETS` 바인딩 검증 통과.
+- `node --check`로 변경된 `public`, `server`, `shared`, `worker` JavaScript 10개가 통과했다.
+- 두 브라우저 컨텍스트에서 잠긴 대기실의 목록 표시, 오답 거부, 정답 입장, 180초 경기 시작, `Esc` 취소, 경기 후 같은 대기실 자동 복귀와 장비 유지·준비 초기화를 확인했다.
+- 390px 뷰포트에서 가로 overflow가 없고 제목 줄바꿈을 보정했으며, 데스크톱·모바일 console warning/error는 0건이었다.
+- 보안 보강 회귀에는 Node scrypt, Worker PBKDF2, 공개 대기실 필드 제한, 1-grapheme commit, 세션별 타자 pacing, 오래된 `typingId` 취소 거부와 시작 ACK 중 `Esc` 취소 래치가 포함된다.
 
 ## 현재 완료된 구현
 
@@ -42,11 +40,9 @@
 - 브라우저 controller: 쿠키 주문 CRUD, localStorage 장착 목록, 로브/준비 UI, 키 입력, 20Hz 이동 전송, 한글 IME 확정 입력 직렬 처리와 지연 입력의 세션 결속.
 - 로비/경기 HTML·CSS 셸과 Windows 더블클릭 실행기.
 
-## 최종 인계 전에 남은 작업
+## 남은 비차단 권장 점검
 
-1. Gate 2에서 diff 요약, 테스트·QA 결과와 제안 커밋 메시지를 사용자에게 제시한다.
-2. 사용자가 명시적으로 승인한 뒤에만 전체 변경을 stage하고 commit한다.
-3. 자동화는 실제 Edge의 DOM composition 이벤트 경로를 검증했다. 배포 전 물리 키보드와 Windows 한글 IME 조합 입력을 한 번 직접 확인하는 것은 비차단 권장 점검이다.
+- 자동화는 한국어 grapheme/IME 확정 입력과 브라우저 흐름을 검증했다. 실제 Windows 한글 IME 물리 키보드 입력을 한 번 직접 확인하면 가장 좋다.
 
 ## 재개 명령
 
@@ -55,7 +51,7 @@
 ```powershell
 Set-Location -LiteralPath 'C:\Users\User\OneDrive\文档\야간자율학습'
 git status --short
-git diff --stat 6bf82be
+git diff --stat fdd81d2
 Get-Content -Raw -Encoding UTF8 docs\DEVELOPMENT_LOG.md
 ```
 
@@ -115,16 +111,18 @@ npm start
 
 응답의 공개 타자 객체는 `id` 필드를 쓴다. 다음 commit에서는 이를 `typingId` 필드로 보내야 한다. `seq`는 서버 응답의 현재 값을 기준으로 정확히 1만 증가시킨다.
 취소도 `{ typingId: activeTyping.id }`로 보내 오래된 비동기 취소가 새 세션에 적용되지 않게 한다.
+경기 UI에서는 `Esc`가 이 `typing-cancel` 요청을 보내 현재 영창 또는 명상을 취소한다.
 
 ### 방과 카운트다운
 
 `server/room-manager.js`
 
-- `createRoom`, `joinRoom`, `leaveRoom`, `setConnected`.
+- `createRoom`, `joinRoom`, `listLobbies`, `leaveRoom`, `setConnected`, `resetForRematch`.
+- 대기실 목록에는 제목·방장·인원·잠금·상태만 공개하고 비밀번호 원문이나 해시는 노출하지 않는다.
 - `updatePreparation(code, playerId, { spells })`.
 - `reserveRobe(code, playerId, robeId)`.
 - `setReady`, `allHumansReady`, `beginCountdown`, `completeCountdown`.
-- 방 phase: `preparing → countdown → playing`.
+- 방 phase: `preparing → countdown → playing → preparing`이며 마지막 전이는 재경기 복귀다.
 
 `countdownGeneration`은 stale 타이머 방지 장치다. 상태를 바꾸는 경로에서 서버의 timer Map도 함께 취소하는지 확인한다.
 

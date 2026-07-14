@@ -1,4 +1,9 @@
-import { randomInt } from 'node:crypto';
+import {
+  randomBytes,
+  randomInt,
+  scryptSync,
+  timingSafeEqual,
+} from 'node:crypto';
 
 import {
   ROBE_CATALOG,
@@ -11,6 +16,12 @@ const COUNTDOWN_MS = 3000;
 const CODE_LENGTH = 6;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_CODE_ATTEMPTS = 100;
+const MAX_LOBBY_TITLE_LENGTH = 32;
+const MAX_PASSWORD_LENGTH = 64;
+const PASSWORD_RECORD_VERSION = 1;
+const SCRYPT_KEY_LENGTH = 32;
+const SCRYPT_PARAMS = Object.freeze({ N: 16384, r: 8, p: 1 });
+const SCRYPT_MAX_MEMORY = 32 * 1024 * 1024;
 
 function defaultCodeGenerator() {
   let code = '';
@@ -23,6 +34,81 @@ function defaultCodeGenerator() {
 
 function normalizeCode(code) {
   return typeof code === 'string' ? code.trim().toUpperCase() : '';
+}
+
+function normalizeLobbyTitle(value, hostName = '') {
+  const title = typeof value === 'string'
+    ? value.replace(/[\u0000-\u001f\u007f]/g, '').normalize('NFC').trim()
+    : '';
+  if (title) return title.slice(0, MAX_LOBBY_TITLE_LENGTH);
+  const owner = String(hostName || '').trim();
+  return `${owner || '마도사'}의 대기실`.slice(0, MAX_LOBBY_TITLE_LENGTH);
+}
+
+function normalizePassword(value) {
+  if (value == null || value === '') return '';
+  if (typeof value !== 'string') {
+    throw new TypeError('비밀번호 형식이 올바르지 않습니다. (invalid password)');
+  }
+  const password = value.normalize('NFC');
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    throw new Error(`비밀번호는 ${MAX_PASSWORD_LENGTH}자 이하여야 합니다. (password too long)`);
+  }
+  return password;
+}
+
+function passwordDigest(password, salt, params = SCRYPT_PARAMS) {
+  return scryptSync(password, salt, SCRYPT_KEY_LENGTH, {
+    N: params.N,
+    r: params.r,
+    p: params.p,
+    maxmem: SCRYPT_MAX_MEMORY,
+  });
+}
+
+function createPasswordRecord(value) {
+  const password = normalizePassword(value);
+  if (!password) return null;
+  const salt = randomBytes(16);
+  const digest = passwordDigest(password, salt);
+  const parameters = `N=${SCRYPT_PARAMS.N},r=${SCRYPT_PARAMS.r},p=${SCRYPT_PARAMS.p}`;
+  return [
+    'scrypt',
+    `v=${PASSWORD_RECORD_VERSION}`,
+    parameters,
+    salt.toString('base64url'),
+    digest.toString('base64url'),
+  ].join('$');
+}
+
+function parsePasswordRecord(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.match(
+    /^scrypt\$v=(\d+)\$N=(\d+),r=(\d+),p=(\d+)\$([A-Za-z0-9_-]+)\$([A-Za-z0-9_-]+)$/,
+  );
+  if (!match) return null;
+  const [, versionText, nText, rText, pText, saltText, digestText] = match;
+  const params = { N: Number(nText), r: Number(rText), p: Number(pText) };
+  if (Number(versionText) !== PASSWORD_RECORD_VERSION
+    || params.N !== SCRYPT_PARAMS.N
+    || params.r !== SCRYPT_PARAMS.r
+    || params.p !== SCRYPT_PARAMS.p) {
+    return null;
+  }
+  const salt = Buffer.from(saltText, 'base64url');
+  const digest = Buffer.from(digestText, 'base64url');
+  if (salt.length !== 16 || digest.length !== SCRYPT_KEY_LENGTH) return null;
+  return { params, salt, digest };
+}
+
+function verifyPassword(room, value) {
+  if (!room.passwordHash) return true;
+  const password = normalizePassword(value);
+  if (!password) return false;
+  const record = parsePasswordRecord(room.passwordHash);
+  if (!record) return false;
+  const actual = passwordDigest(password, record.salt, record.params);
+  return actual.length === record.digest.length && timingSafeEqual(record.digest, actual);
 }
 
 function validatePlayer(player) {
@@ -73,11 +159,13 @@ export class RoomManager {
     this.rooms = new Map();
   }
 
-  createRoom(host) {
+  createRoom(host, { title, password } = {}) {
     const player = humanPlayer(host);
     const code = this.#createUniqueCode();
+    const passwordHash = createPasswordRecord(password);
     const room = {
       code,
+      title: normalizeLobbyTitle(title, player.name),
       hostId: player.id,
       players: [player],
       robeStock: createRobeStock(),
@@ -85,9 +173,30 @@ export class RoomManager {
       started: false,
       countdownEndsAt: null,
       countdownGeneration: 0,
+      createdAt: Date.now(),
+      passwordHash,
     };
     this.rooms.set(code, room);
     return room;
+  }
+
+  listLobbies() {
+    return [...this.rooms.values()]
+      .filter((room) => room.phase !== 'playing')
+      .sort((left, right) => left.createdAt - right.createdAt)
+      .map((room) => ({
+        id: room.code,
+        title: room.title,
+        name: room.title,
+        hostName: room.players.find(({ id }) => id === room.hostId)?.name ?? '',
+        players: room.players.filter(({ connected }) => connected).length,
+        maxPlayers: ROOM_CAPACITY,
+        locked: Boolean(room.passwordHash),
+        phase: room.phase,
+        status: room.phase === 'preparing' ? 'waiting' : room.phase,
+        joinable: room.phase === 'preparing' && room.players.length < ROOM_CAPACITY,
+        createdAt: room.createdAt,
+      }));
   }
 
   getRoom(code) {
@@ -98,7 +207,7 @@ export class RoomManager {
     return this.rooms.delete(normalizeCode(code));
   }
 
-  joinRoom(code, joiningPlayer) {
+  joinRoom(code, joiningPlayer, { password } = {}) {
     const room = this.#requireRoom(code);
     if (room.phase === 'playing') {
       throw new Error('이미 시작한 방입니다. (room already started)');
@@ -111,9 +220,22 @@ export class RoomManager {
     if (room.players.some(({ id }) => id === player.id)) {
       throw new Error('이미 참가한 플레이어입니다. (player already joined)');
     }
+    if (!verifyPassword(room, password)) {
+      throw new Error('대기실 비밀번호가 올바르지 않습니다. (invalid lobby password)');
+    }
 
     this.#cancelCountdown(room);
     room.players.push(player);
+    return room;
+  }
+
+  resetForRematch(code) {
+    const room = this.#requireRoom(code);
+    room.phase = 'preparing';
+    room.started = false;
+    room.countdownEndsAt = null;
+    room.countdownGeneration += 1;
+    for (const player of room.players) player.ready = false;
     return room;
   }
 

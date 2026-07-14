@@ -37,6 +37,8 @@ const MIME_TYPES = new Map([
   ['.css', 'text/css; charset=utf-8'],
   ['.html', 'text/html; charset=utf-8'],
   ['.ico', 'image/x-icon'],
+  ['.jpeg', 'image/jpeg'],
+  ['.jpg', 'image/jpeg'],
   ['.js', 'text/javascript; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],
   ['.png', 'image/png'],
@@ -70,7 +72,10 @@ function publicSpell(spell, includeIncantation) {
 export function clientRoom(room, viewerId = null) {
   if (!room) return null;
   return {
+    id: room.code,
     code: room.code,
+    title: room.title,
+    locked: Boolean(room.passwordHash),
     hostId: room.hostId,
     phase: room.phase,
     started: room.started,
@@ -89,6 +94,7 @@ export function clientRoom(room, viewerId = null) {
       soldOut: Boolean(reservedBy),
       selectedBySelf: reservedBy === viewerId,
     })),
+    createdAt: room.createdAt,
   };
 }
 
@@ -318,6 +324,7 @@ export async function startServer({
   tickRate = 30,
   disconnectGraceMs = 5000,
   finishedSessionTtlMs = 120000,
+  rematchReturnDelayMs = 5000,
   preparationCountdownMs = DEFAULT_COUNTDOWN_MS,
   roomIpRateLimit = 12,
   roomIpRateWindowMs = 10000,
@@ -331,6 +338,11 @@ export async function startServer({
   const tickSeconds = 1 / safeTickRate;
   const safeDisconnectGraceMs = Math.max(0, Number(disconnectGraceMs) || 0);
   const safeFinishedSessionTtlMs = Math.max(1000, Number(finishedSessionTtlMs) || 120000);
+  const requestedRematchDelay = Number(rematchReturnDelayMs);
+  const safeRematchReturnDelayMs = Math.min(
+    safeFinishedSessionTtlMs,
+    Number.isFinite(requestedRematchDelay) ? Math.max(0, requestedRematchDelay) : 5000,
+  );
   const safePreparationCountdownMs = Math.max(0, Number(preparationCountdownMs) || 0);
   const roomIpRateLimiter = createIpRateLimiter({
     limit: roomIpRateLimit,
@@ -338,6 +350,27 @@ export async function startServer({
     maxEntries: roomIpRateMaxEntries,
   });
   const httpServer = createServer({ maxHeaderSize: 32 * 1024 }, (request, response) => {
+    let pathname = '';
+    try {
+      pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+    } catch {
+      response.writeHead(400).end('Bad request');
+      return;
+    }
+    if (pathname === '/api/lobbies') {
+      if (!['GET', 'HEAD'].includes(request.method ?? 'GET')) {
+        response.writeHead(405, { allow: 'GET, HEAD' }).end('Method not allowed');
+        return;
+      }
+      const body = JSON.stringify({ ok: true, lobbies: rooms.listLobbies() });
+      response.writeHead(200, {
+        'cache-control': 'no-store',
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end(request.method === 'HEAD' ? undefined : body);
+      return;
+    }
     void serveStatic(request, response);
   });
   const io = new SocketServer(httpServer, {
@@ -369,6 +402,7 @@ export async function startServer({
     for (const player of room.players) {
       if (player.connected) io.to(player.id).emit('lobby-state', clientRoom(room, player.id));
     }
+    io.emit('lobby-list', { ok: true, lobbies: rooms.listLobbies() });
   }
 
   function broadcastCountdown(room) {
@@ -413,6 +447,20 @@ export async function startServer({
       pendingDisconnects.delete(playerId);
     }
     io.in(code).socketsLeave(code);
+    io.emit('lobby-list', { ok: true, lobbies: rooms.listLobbies() });
+  }
+
+  function returnSessionToLobby(code, session) {
+    if (sessions.get(code) !== session) return;
+    sessions.delete(code);
+    const existingRoom = rooms.getRoom(code);
+    if (!existingRoom) return;
+    const room = rooms.resetForRematch(code);
+    for (const player of room.players) {
+      if (!player.connected) continue;
+      io.to(player.id).emit('rematch-ready', clientRoom(room, player.id));
+    }
+    broadcastLobby(room);
   }
 
   function createGameSession(room) {
@@ -445,7 +493,7 @@ export async function startServer({
       id: randomUUID(),
       code: room.code,
       room,
-      state: createDuelSimulation(simulationPlayers, { spellCatalog, roundSeconds: 90 }),
+      state: createDuelSimulation(simulationPlayers, { spellCatalog, roundSeconds: 180 }),
       loadouts,
       inputs: {},
       typing: new Map(),
@@ -455,6 +503,7 @@ export async function startServer({
       resultSent: false,
     };
     sessions.set(room.code, session);
+    io.emit('lobby-list', { ok: true, lobbies: rooms.listLobbies() });
     sendSessionSnapshots(session, 'game-start');
     return session;
   }
@@ -533,7 +582,7 @@ export async function startServer({
       session.typing.delete(playerId);
       session.typingPacing.delete(playerId);
       io.to(playerId).emit('typing-ended', {
-        reason: 'interrupted', sessionId: session.id, roomCode: session.code,
+        reason: 'interrupted', typingId: typing.typingId, sessionId: session.id, roomCode: session.code,
       });
     }
   }
@@ -577,6 +626,12 @@ export async function startServer({
   }
 
   io.on('connection', (socket) => {
+    socket.emit('lobby-list', { ok: true, lobbies: rooms.listLobbies() });
+    socket.on('list-lobbies', (payload = {}, acknowledge) => {
+      const reply = typeof payload === 'function' ? payload : acknowledge;
+      safeAcknowledge(reply, { ok: true, lobbies: rooms.listLobbies() });
+    });
+
     const recovered = pendingDisconnects.get(socket.id);
     if (recovered) {
       clearTimeout(recovered.timer);
@@ -593,7 +648,7 @@ export async function startServer({
       }
     }
 
-    socket.on('create-room', (payload = {}, acknowledge) => {
+    const createLobby = (payload = {}, acknowledge) => {
       const reply = typeof payload === 'function' ? payload : acknowledge;
       const source = payload && typeof payload === 'object' && !Array.isArray(payload)
         ? payload
@@ -606,7 +661,10 @@ export async function startServer({
       try {
         const previousCode = socket.data.roomCode;
         if (previousCode) leaveCurrentRoom(socket);
-        const room = rooms.createRoom({ id: socket.id, name: safeName(source.name) });
+        const room = rooms.createRoom(
+          { id: socket.id, name: safeName(source.name) },
+          { title: source.title, password: source.password },
+        );
         socket.data.roomCode = room.code;
         socket.join(room.code);
         safeAcknowledge(reply, { ok: true, room: clientRoom(room, socket.id) });
@@ -614,9 +672,11 @@ export async function startServer({
       } catch (error) {
         safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
       }
-    });
+    };
+    socket.on('create-room', createLobby);
+    socket.on('create-lobby', createLobby);
 
-    socket.on('join-room', (payload = {}, acknowledge) => {
+    const joinLobby = (payload = {}, acknowledge) => {
       const reply = typeof payload === 'function' ? payload : acknowledge;
       const source = payload && typeof payload === 'object' && !Array.isArray(payload)
         ? payload
@@ -627,11 +687,16 @@ export async function startServer({
         return;
       }
       try {
+        const lobbyId = source.lobbyId ?? source.id ?? source.code;
         const previousCode = socket.data.roomCode;
-        if (previousCode && previousCode !== String(source.code ?? '').trim().toUpperCase()) {
+        if (previousCode && previousCode !== String(lobbyId ?? '').trim().toUpperCase()) {
           leaveCurrentRoom(socket);
         }
-        const room = rooms.joinRoom(source.code, { id: socket.id, name: safeName(source.name) });
+        const room = rooms.joinRoom(
+          lobbyId,
+          { id: socket.id, name: safeName(source.name) },
+          { password: source.password },
+        );
         cancelCountdownTimer(room.code);
         socket.data.roomCode = room.code;
         socket.join(room.code);
@@ -640,7 +705,9 @@ export async function startServer({
       } catch (error) {
         safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
       }
-    });
+    };
+    socket.on('join-room', joinLobby);
+    socket.on('join-lobby', joinLobby);
 
     socket.on('update-preparation', (payload = {}, acknowledge) => {
       const reply = typeof payload === 'function' ? payload : acknowledge;
@@ -811,7 +878,7 @@ export async function startServer({
             typing: null,
           });
           io.to(socket.id).emit('typing-ended', {
-            reason: 'completed', sessionId: session.id, roomCode: session.code,
+            reason: 'completed', typingId: typing.typingId, sessionId: session.id, roomCode: session.code,
           });
           return;
         }
@@ -830,7 +897,7 @@ export async function startServer({
             typing: null,
           });
           io.to(socket.id).emit('typing-ended', {
-            reason: 'mistake', sessionId: session.id, roomCode: session.code,
+            reason: 'mistake', typingId: typing.typingId, sessionId: session.id, roomCode: session.code,
           });
           return;
         }
@@ -878,7 +945,7 @@ export async function startServer({
         transitionImmediately(session, socket.id, { cancel: true });
         safeAcknowledge(reply, { ok: true });
         io.to(socket.id).emit('typing-ended', {
-          reason: 'cancelled', sessionId: session.id, roomCode: session.code,
+          reason: 'cancelled', typingId: typing.typingId, sessionId: session.id, roomCode: session.code,
         });
       } catch (error) {
         safeAcknowledge(reply, { ok: false, error: errorMessage(error) });
@@ -924,8 +991,8 @@ export async function startServer({
         session.resultSent = true;
         session.finishedAt = now;
       }
-      if (session.finishedAt && now - session.finishedAt >= safeFinishedSessionTtlMs) {
-        destroyRoom(code);
+      if (session.finishedAt && now - session.finishedAt >= safeRematchReturnDelayMs) {
+        returnSessionToLobby(code, session);
       }
     }
   }, 1000 / safeTickRate);

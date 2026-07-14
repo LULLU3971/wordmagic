@@ -75,6 +75,46 @@ test('방 코드는 대소문자와 공백을 무시하고 정원은 정확히 �
   assert.throws(() => rooms.joinRoom('ABC123', player('guest')), /정원|full|already/i);
 });
 
+test('대기실 목록은 제목과 잠금 상태만 공개하고 비밀번호를 검증한다', () => {
+  const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
+  const room = rooms.createRoom(player('host'), {
+    title: '별빛 결투장',
+    password: 'secret-별빛',
+  });
+
+  const [lobby] = rooms.listLobbies();
+  assert.deepEqual(lobby, {
+    id: 'ABC123',
+    title: '별빛 결투장',
+    name: '별빛 결투장',
+    hostName: 'player-host',
+    players: 1,
+    maxPlayers: 2,
+    locked: true,
+    phase: 'preparing',
+    status: 'waiting',
+    joinable: true,
+    createdAt: room.createdAt,
+  });
+  assert.equal(JSON.stringify(lobby).includes('secret-별빛'), false);
+  assert.equal(JSON.stringify(room).includes('secret-별빛'), false);
+  assert.match(
+    room.passwordHash,
+    /^scrypt\$v=1\$N=16384,r=8,p=1\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+$/,
+  );
+  assert.equal('passwordSalt' in room, false);
+
+  const samePasswordRoom = new RoomManager({ codeGenerator: () => 'XYZ789' })
+    .createRoom(player('other-host'), { password: 'secret-별빛' });
+  assert.notEqual(samePasswordRoom.passwordHash, room.passwordHash);
+  assert.throws(
+    () => rooms.joinRoom(room.code, player('guest'), { password: 'wrong' }),
+    /비밀번호|password/i,
+  );
+  rooms.joinRoom(room.code, player('guest'), { password: 'secret-별빛' });
+  assert.equal(room.players.length, 2);
+});
+
 test('플레이어는 유효한 사용자 제작 마법을 최대 다섯 개까지 장착할 수 있다', () => {
   const rooms = new RoomManager({ codeGenerator: () => 'ABC123' });
   const room = rooms.createRoom(player('host'));
@@ -202,6 +242,24 @@ test('올바른 세대의 카운트다운만 게임을 시작하며 봇은 추�
   assert.equal(started.players.length, 2);
   assert.ok(started.players.every(({ spells, robeId }) => spells.length > 0 && robeId));
   assert.ok(started.players.every((candidate) => !('isBot' in candidate)));
+});
+
+test('결투 종료 뒤 같은 대기실로 돌아오면 장비를 유지하고 준비만 해제한다', () => {
+  const { rooms, room, firstRobe, secondRobe } = createDuel();
+  rooms.setReady(room.code, 'host', true);
+  rooms.setReady(room.code, 'guest', true);
+  const countdown = rooms.beginCountdown(room.code, { now: 0 });
+  rooms.completeCountdown(room.code, countdown.countdownGeneration);
+
+  const reset = rooms.resetForRematch(room.code);
+  assert.equal(reset.phase, 'preparing');
+  assert.equal(reset.started, false);
+  assert.equal(reset.countdownEndsAt, null);
+  assert.ok(reset.players.every(({ ready }) => ready === false));
+  assert.equal(reset.players.find(({ id }) => id === 'host').robeId, firstRobe);
+  assert.equal(reset.players.find(({ id }) => id === 'guest').robeId, secondRobe);
+  assert.ok(reset.players.every(({ spells }) => spells.length > 0));
+  assert.equal(rooms.listLobbies()[0].joinable, false);
 });
 
 test('마법·로브·준비·퇴장·연결 변경은 진행 중인 카운트다운을 취소한다', () => {

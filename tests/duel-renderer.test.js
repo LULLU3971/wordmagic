@@ -63,6 +63,7 @@ function createContext() {
     'setTransform',
     'setLineDash',
     'fillText',
+    'drawImage',
   ]) {
     context[method] = function recordCanvasCall(...args) {
       calls.push({
@@ -145,6 +146,36 @@ test('renderer paints the fixed 1280x720 side-view arena and every platform', ()
   }
 });
 
+test('renderer uses the generated arena asset when available and keeps a dark readability overlay', () => {
+  const OriginalImage = globalThis.Image;
+  class ReadyImage {
+    constructor() {
+      this.complete = true;
+      this.naturalWidth = 1672;
+      this.naturalHeight = 941;
+      this.src = '';
+    }
+  }
+  globalThis.Image = ReadyImage;
+  try {
+    const canvas = createCanvas();
+    const stats = createDuelRenderer(canvas).render(snapshot(), 'p1');
+    assert.equal(stats.backdropAssetReady, true);
+    assert.ok(canvas.context.calls.some(({ method }) => method === 'drawImage'));
+    assert.ok(canvas.context.calls.some(({ method, args, fillStyle }) => (
+      method === 'fillRect'
+      && args[0] === 0
+      && args[1] === 0
+      && args[2] === 1280
+      && args[3] === 720
+      && fillStyle === '#07091b'
+    )));
+  } finally {
+    if (OriginalImage === undefined) delete globalThis.Image;
+    else globalThis.Image = OriginalImage;
+  }
+});
+
 test('higher spell grades and visualScale render larger while hostile sizes stay capped', () => {
   const canvas = createCanvas();
   const renderer = createDuelRenderer(canvas);
@@ -217,10 +248,56 @@ test('robe selection is visible through both its color and a unique pattern glyp
   }
 });
 
+test('casting a high-grade spell paints a grade-scaled floor magic circle', () => {
+  const canvas = createCanvas();
+  const caster = {
+    ...player('caster', 420, 'storm-robe'),
+    state: 'casting',
+    castingElement: 'lightning',
+    castingGrade: 'mythic',
+    castingVisualScale: 2.55,
+    castingProgress: 0.72,
+  };
+
+  createDuelRenderer(canvas).render(snapshot({ players: [caster] }), 'caster');
+
+  assert.ok(canvas.context.calls.some(({ method, args }) => (
+    method === 'scale' && args[0] === 1 && args[1] === 0.34
+  )));
+  assert.ok(canvas.context.calls.some(({ method, args }) => (
+    method === 'arc' && args[0] === 0 && args[1] === 0 && args[2] >= 65
+  )));
+});
+
+test('advanced presentation metadata renders a sky laser and large ground spikes', () => {
+  const canvas = createCanvas();
+  const stats = createDuelRenderer(canvas).render(snapshot({
+    effects: [
+      {
+        id: 'laser', type: 'impact', x: 320, y: 430, groundY: 535,
+        element: 'lightning', grade: 'advanced', presentation: 'sky-laser', life: 0.7,
+      },
+      {
+        id: 'spikes', type: 'impact', x: 900, y: 500, groundY: 600,
+        element: 'earth', grade: 'grand', presentation: 'ground-spikes', life: 0.8,
+      },
+    ],
+  }), 'p1');
+
+  assert.equal(stats.spectacleCount, 2);
+  assert.deepEqual(new Set(stats.spectacleFamilies), new Set(['sky-laser', 'ground-spikes']));
+  assert.ok(canvas.context.calls.some(({ method, args }) => (
+    method === 'fillRect' && args[1] === -12 && args[2] > 10 && args[2] < 200
+  )), 'sky beam was not painted from above the arena');
+  assert.ok(canvas.context.calls.filter(({ method, fillStyle }) => (
+    method === 'fill' && [ELEMENT_COLORS.earth, '#ffe0aa'].includes(fillStyle)
+  )).length >= 5, 'ground spike fan was not painted');
+});
+
 test('reduced motion removes camera shake and substantially lowers particle work', () => {
   const action = snapshot({
     effects: [{
-      id: 'impact-1', type: 'impact', x: 620, y: 360, element: 'earth', grade: 'mythic', visualScale: 2.5, radius: 68, life: 0.4,
+      id: 'impact-1', type: 'impact', x: 620, y: 360, groundY: 600, element: 'earth', grade: 'mythic', presentation: 'ground-spikes', visualScale: 2.5, radius: 68, life: 0.4,
     }],
   });
   const normalCanvas = createCanvas();
@@ -230,6 +307,8 @@ test('reduced motion removes camera shake and substantially lowers particle work
 
   assert.equal(normalStats.shakeApplied, true);
   assert.equal(reducedStats.shakeApplied, false);
+  assert.equal(normalStats.spectacleCount, 1);
+  assert.equal(reducedStats.spectacleCount, 1);
   assert.ok(normalStats.particleCount >= reducedStats.particleCount * 3);
   assert.ok(normalCanvas.context.calls.length > reducedCanvas.context.calls.length);
 });

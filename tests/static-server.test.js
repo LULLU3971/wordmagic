@@ -22,6 +22,11 @@ test('정적 서버가 타자 결투 화면·공유 모듈·보안 헤더를 제
   assert.equal(sharedModule.status, 200);
   assert.match(sharedModule.headers.get('content-type'), /javascript/);
 
+  const arenaArtwork = await fetch(`${baseUrl}/assets/arcane-arena.jpg`);
+  assert.equal(arenaArtwork.status, 200);
+  assert.equal(arenaArtwork.headers.get('content-type'), 'image/jpeg');
+  assert.ok((await arenaArtwork.arrayBuffer()).byteLength > 0);
+
   const rejected = await fetch(baseUrl, { method: 'POST' });
   assert.equal(rejected.status, 405);
 });

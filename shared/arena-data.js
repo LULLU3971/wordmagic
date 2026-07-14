@@ -7,14 +7,14 @@ function freezeRect(rect) {
 }
 
 const PLATFORMS = [
-  { id: 'lower-left', x: 150, y: 520, width: 220, height: 20 },
-  { id: 'lower-right', x: 910, y: 520, width: 220, height: 20 },
-  { id: 'middle-left', x: 270, y: 400, width: 180, height: 20 },
-  { id: 'middle-right', x: 830, y: 400, width: 180, height: 20 },
-  { id: 'upper-left', x: 400, y: 280, width: 140, height: 20 },
-  { id: 'upper-right', x: 740, y: 280, width: 140, height: 20 },
-  { id: 'center', x: 500, y: 440, width: 280, height: 22 },
-  { id: 'top-center', x: 580, y: 180, width: 120, height: 18 },
+  { id: 'lower-left', x: 150, y: 535, width: 220, height: 20 },
+  { id: 'lower-right', x: 910, y: 535, width: 220, height: 20 },
+  { id: 'middle-left', x: 270, y: 415, width: 180, height: 20 },
+  { id: 'middle-right', x: 830, y: 415, width: 180, height: 20 },
+  { id: 'upper-left', x: 400, y: 300, width: 140, height: 20 },
+  { id: 'upper-right', x: 740, y: 300, width: 140, height: 20 },
+  { id: 'center', x: 500, y: 460, width: 280, height: 22 },
+  { id: 'top-center', x: 580, y: 200, width: 120, height: 18 },
 ].map(freezeRect);
 
 export const DUEL_ARENA = Object.freeze({

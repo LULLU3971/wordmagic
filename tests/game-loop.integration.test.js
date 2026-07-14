@@ -103,14 +103,22 @@ test('주문 오타는 처음으로 되돌리고 정확한 영창은 서버가 �
     'snapshot',
     (snapshot) => snapshot.projectiles.some(({ spellId: id }) => id === spellId),
   );
+  const typingEnded = waitFor(
+    host,
+    'typing-ended',
+    (payload) => payload.typingId === started.typing.id,
+  );
   const completed = await emitAck(host, 'typing-commit', {
     typingId: started.typing.id,
     seq: 2,
     text: '불',
   });
   const snapshot = await firedSnapshot;
+  const ended = await typingEnded;
   assert.equal(completed.ok, true);
   assert.equal(completed.completed, true);
+  assert.equal(ended.reason, 'completed');
+  assert.equal(ended.typingId, started.typing.id);
   assert.ok(snapshot.self.mana < manaBefore);
 });
 
@@ -193,7 +201,15 @@ test('이전 타자 세션의 늦은 취소 요청은 현재 영창을 취소하
     .find(({ id }) => id === host.id);
   assert.equal(player.state, 'casting');
 
+  const typingEnded = waitFor(
+    host,
+    'typing-ended',
+    (payload) => payload.typingId === started.typing.id,
+  );
   const current = await emitAck(host, 'typing-cancel', { typingId: started.typing.id });
+  const ended = await typingEnded;
   assert.equal(current.ok, true);
+  assert.equal(ended.typingId, started.typing.id);
+  assert.equal(ended.reason, 'cancelled');
   assert.equal(player.state, 'mobile');
 });

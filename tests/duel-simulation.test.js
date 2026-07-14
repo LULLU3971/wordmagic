@@ -92,7 +92,7 @@ test('arena is 1280x720 and every non-central platform has a mirrored partner', 
   }
 });
 
-test('duel starts with opposite spawns, equal combat resources, and a 90 second clock', () => {
+test('duel starts with opposite spawns, equal combat resources, and a 180 second clock', () => {
   const state = simulation();
   const first = byId(state, 'p1');
   const second = byId(state, 'p2');
@@ -109,7 +109,7 @@ test('duel starts with opposite spawns, equal combat resources, and a 90 second 
       { hp: 100, maxHp: 100, mana: 60, maxMana: 100, playerState: 'mobile' },
     ],
   );
-  assert.equal(state.timeRemaining, 90);
+  assert.equal(state.timeRemaining, 180);
 });
 
 test('mobile players move with A/D, jump only while grounded, and land on platforms', () => {
@@ -139,6 +139,23 @@ test('mobile players move with A/D, jump only while grounded, and land on platfo
   });
   stepDuelSimulation(state, {}, 1);
   assert.equal(first.y, platform.y - first.height);
+  assert.equal(first.onGround, true);
+});
+
+test('the lower and middle routes are reachable with a normal jump', () => {
+  const state = simulation();
+  const first = byId(state, 'p1');
+  const lower = DUEL_ARENA.platforms.find(({ id }) => id === 'lower-left');
+  const middle = DUEL_ARENA.platforms.find(({ id }) => id === 'middle-left');
+
+  stepDuelSimulation(state, { p1: { jump: true } }, 1);
+  assert.equal(first.y, lower.y - first.height);
+  assert.equal(first.onGround, true);
+
+  stepDuelSimulation(state, { p1: {} }, 1 / 60);
+  first.x = 300;
+  stepDuelSimulation(state, { p1: { jump: true } }, 1);
+  assert.equal(first.y, middle.y - first.height);
   assert.equal(first.onGround, true);
 });
 
@@ -178,6 +195,28 @@ test('casting and meditation are explicit immobile states and can be cancelled',
 
   stepDuelSimulation(state, { p1: { cancel: true } }, 1 / 60);
   assert.equal(first.state, 'mobile');
+});
+
+test('minor casting survives stale held input and only a fresh explicit cancel ends it', () => {
+  const state = simulation();
+  const first = byId(state, 'p1');
+
+  // A held cancel flag can arrive before a short grade-1 spell begins. It must
+  // not be interpreted as a new cancel on every authoritative simulation tick.
+  stepDuelSimulation(state, { p1: { cancel: true } }, 1 / 60);
+  stepDuelSimulation(state, { p1: { cancel: true, castSpellId: 'spark' } }, 1 / 60);
+  assert.equal(first.state, 'casting');
+  assert.equal(first.castingSpellId, 'spark');
+
+  stepDuelSimulation(state, { p1: { cancel: true } }, 2);
+  assert.equal(first.state, 'casting');
+  assert.equal(first.castingSpellId, 'spark');
+
+  stepDuelSimulation(state, { p1: { cancel: false } }, 1 / 60);
+  assert.equal(first.state, 'casting');
+  stepDuelSimulation(state, { p1: { cancel: true } }, 1 / 60);
+  assert.equal(first.state, 'mobile');
+  assert.equal(first.castingSpellId, null);
 });
 
 test('only a matching server completion spends authoritative mana and creates a projectile', () => {
@@ -256,6 +295,27 @@ test('visual size increases monotonically with spell grade', () => {
     assert.ok(visuals[index].radius > visuals[index - 1].radius);
     assert.ok(visuals[index].visualScale > visuals[index - 1].visualScale);
   }
+});
+
+test('trusted projectiles and effects carry deterministic grade-appropriate spectacles', () => {
+  const state = createDuelSimulation(players(), {
+    spellCatalog: [
+      { id: 'heaven-ray', name: 'Heaven Ray', incantation: 'storm', element: 'lightning', grade: 'advanced', manaCost: 0, damage: 1 },
+      { id: 'earth-fang', name: 'Earth Fang', incantation: 'earth', element: 'earth', grade: 'advanced', manaCost: 0, damage: 1 },
+    ],
+  });
+
+  stepDuelSimulation(state, { p1: { castSpellId: 'heaven-ray' } }, 1 / 60);
+  assert.equal(byId(state, 'p1').castingPresentation, 'sky-laser');
+  completeDuelCast(state, 'p1', 'heaven-ray');
+  assert.equal(state.projectiles[0].presentation, 'sky-laser');
+  assert.equal(state.effects[0].presentation, 'sky-laser');
+
+  stepDuelSimulation(state, { p1: { castSpellId: 'earth-fang' } }, 1 / 60);
+  assert.equal(byId(state, 'p1').castingPresentation, 'ground-spikes');
+  completeDuelCast(state, 'p1', 'earth-fang');
+  assert.equal(state.projectiles[1].presentation, 'ground-spikes');
+  assert.equal(state.effects[1].presentation, 'ground-spikes');
 });
 
 test('fire applies burn damage over time after projectile impact', () => {

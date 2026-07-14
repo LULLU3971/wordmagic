@@ -103,6 +103,36 @@ export function isSameTypingSession(typing, capturedTypingId) {
   );
 }
 
+export function normalizeLobbyList(entries) {
+  if (!Array.isArray(entries)) return [];
+  const seen = new Set();
+  const normalized = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = String(entry.id ?? entry.code ?? '').trim().toUpperCase();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const rawPlayers = Array.isArray(entry.players) ? entry.players.length : Number(entry.players);
+    const players = clamp(Number.isFinite(rawPlayers) ? rawPlayers : entry.playerCount, 0, 2);
+    const maxPlayers = clamp(entry.maxPlayers ?? 2, 1, 2);
+    const phase = String(entry.phase ?? entry.status ?? 'preparing');
+    const hostName = String(entry.hostName ?? entry.name ?? '이름 없는 마도사').trim().slice(0, 12);
+    const title = String(entry.title ?? `${hostName}의 결투장`).trim().slice(0, 24);
+    normalized.push(Object.freeze({
+      id,
+      title: title || `${hostName}의 결투장`,
+      hostName,
+      players,
+      maxPlayers,
+      locked: Boolean(entry.locked),
+      phase,
+      joinable: entry.joinable !== false && phase === 'preparing' && players < maxPlayers,
+      createdAt: Number(entry.createdAt) || 0,
+    }));
+  }
+  return normalized.sort((left, right) => right.createdAt - left.createdAt);
+}
+
 export function createImeCommitter(commit) {
   if (typeof commit !== 'function') throw new TypeError('commit callback is required');
   let composing = false;
@@ -202,6 +232,7 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     savedSpells: [],
     equippedSpellIds: [],
     activeTyping: null,
+    pendingTypingStart: null,
     typingCommitChain: Promise.resolve(),
     keys: new Set(),
     reducedMotion: initialReducedMotion,
@@ -211,6 +242,10 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     spellSlotSignature: '',
     roomEpoch: 0,
     activeSessionId: null,
+    lobbies: [],
+    selectedLobby: null,
+    lobbyRequest: null,
+    lastResultSessionId: null,
   };
   let imeCommitter = null;
 
@@ -245,6 +280,128 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     const toast = createTextElement(documentRef, 'div', message, 'toast');
     region.append(toast);
     windowRef.setTimeout(() => toast.remove(), state.reducedMotion ? 1600 : 2800);
+  }
+
+  function setLobbyListStatus(message, isError = false) {
+    const target = $('#lobby-list-status');
+    if (!target) return;
+    target.textContent = message;
+    target.style.color = isError ? 'var(--danger)' : '';
+  }
+
+  function clearLobbySelection() {
+    state.selectedLobby = null;
+    const form = $('#join-room-form');
+    if (form) form.hidden = true;
+    const codeInput = $('#room-code');
+    const passwordInput = $('#join-room-password');
+    if (codeInput) codeInput.value = '';
+    if (passwordInput) passwordInput.value = '';
+  }
+
+  function selectLobby(lobby) {
+    if (!lobby?.joinable) return;
+    state.selectedLobby = lobby;
+    $('#room-code').value = lobby.id;
+    $('#selected-lobby-title').textContent = lobby.title;
+    $('#selected-lobby-meta').textContent = `${lobby.hostName} · ${lobby.players} / ${lobby.maxPlayers}명`;
+    const passwordField = $('#join-password-field');
+    passwordField.hidden = !lobby.locked;
+    $('#join-room-password').value = '';
+    const form = $('#join-room-form');
+    form.hidden = false;
+    windowRef.requestAnimationFrame(() => (
+      lobby.locked ? $('#join-room-password') : form.querySelector('button[type="submit"]')
+    )?.focus({ preventScroll: true }));
+  }
+
+  function renderLobbyList(entries = state.lobbies) {
+    const list = $('#lobby-list');
+    if (!list) return;
+    list.replaceChildren();
+    if (entries.length === 0) {
+      list.append(createTextElement(
+        documentRef,
+        'p',
+        '열려 있는 대기실이 없습니다. 첫 대기실을 만들어 보세요.',
+        'lobby-list-empty',
+      ));
+      return;
+    }
+    for (const lobby of entries) {
+      const item = documentRef.createElement('article');
+      item.className = 'lobby-list-item';
+      item.dataset.locked = String(lobby.locked);
+      const details = documentRef.createElement('div');
+      details.append(
+        createTextElement(documentRef, 'strong', lobby.title),
+        createTextElement(documentRef, 'small', `방장 ${lobby.hostName}`),
+      );
+      const badges = documentRef.createElement('div');
+      badges.className = 'lobby-list-item__badges';
+      badges.append(
+        createTextElement(documentRef, 'span', lobby.locked ? '🔒 비밀번호' : '공개'),
+        createTextElement(documentRef, 'span', `${lobby.players} / ${lobby.maxPlayers}명`),
+      );
+      details.append(badges);
+      const joinButton = createTextElement(
+        documentRef,
+        'button',
+        lobby.joinable ? '선택' : '입장 불가',
+        'button button--ghost button--compact',
+      );
+      joinButton.type = 'button';
+      joinButton.disabled = !lobby.joinable;
+      joinButton.addEventListener('click', () => selectLobby(lobby));
+      item.append(details, joinButton);
+      list.append(item);
+    }
+  }
+
+  async function refreshLobbies({ quiet = false } = {}) {
+    if (state.lobbyRequest) return state.lobbyRequest;
+    if (!quiet) setLobbyListStatus('온라인 대기실을 불러오는 중…');
+    const fetchFn = windowRef.fetch?.bind(windowRef);
+    if (typeof fetchFn !== 'function') {
+      setLobbyListStatus('이 브라우저에서는 대기실 목록을 불러올 수 없습니다.', true);
+      return [];
+    }
+    state.lobbyRequest = (async () => {
+      try {
+        const response = await fetchFn('/api/lobbies', {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        const data = await response.json();
+        if (!response.ok || data?.ok === false || !Array.isArray(data?.lobbies)) {
+          throw new Error(data?.error || '대기실 목록 응답이 올바르지 않습니다.');
+        }
+        state.lobbies = normalizeLobbyList(data.lobbies);
+        renderLobbyList();
+        setLobbyListStatus(
+          state.lobbies.length > 0
+            ? `${state.lobbies.length}개의 대기실이 기다리고 있습니다.`
+            : '현재 참가할 수 있는 대기실이 없습니다.',
+        );
+        if (state.selectedLobby && !state.lobbies.some(({ id }) => id === state.selectedLobby.id)) {
+          clearLobbySelection();
+        }
+        return state.lobbies;
+      } catch (error) {
+        if (!quiet) {
+          setLobbyListStatus(
+            error instanceof Error ? error.message : '대기실 목록을 불러오지 못했습니다.',
+            true,
+          );
+        }
+        return state.lobbies;
+      } finally {
+        state.lobbyRequest = null;
+      }
+    })();
+    return state.lobbyRequest;
   }
 
   function emitAck(event, payload = {}) {
@@ -588,7 +745,8 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
   function renderLobby(room) {
     if (!room) return;
     state.room = room;
-    $('#lobby-room-code').textContent = room.code ?? '------';
+    $('#lobby-room-title').textContent = room.title ?? `${room.players?.[0]?.name ?? '마도사'}의 결투장`;
+    $('#lobby-lock-state').textContent = room.locked ? '🔒 비공개' : '공개';
     renderPlayerList(room);
     renderRobeShop(room);
     const self = room.players.find(({ id }) => id === socket.id);
@@ -603,6 +761,9 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
       presentCountdown(room);
     } else if (room.phase !== 'playing') {
       stopCountdownPresentation();
+      state.lastResultSessionId = null;
+      const returnLobby = $('#return-lobby');
+      if (returnLobby) returnLobby.disabled = false;
       showScreen('lobby');
       renderCountdown(room);
     }
@@ -618,21 +779,37 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     }
     state.roomEpoch += 1;
     state.activeSessionId = null;
+    clearLobbySelection();
+    const createPassword = $('#create-room-password');
+    if (createPassword) createPassword.value = '';
     renderLobby(result.room);
     await syncPreparation();
   }
 
   async function createRoom() {
-    await enterRoom('create-room', getIdentity());
+    const title = $('#lobby-title')?.value.trim() ?? '';
+    if (!title) {
+      setConnectionStatus('대기실 이름을 입력해 주세요.', true);
+      $('#lobby-title')?.focus();
+      return;
+    }
+    const password = $('#create-room-password')?.value ?? '';
+    await enterRoom('create-room', { ...getIdentity(), title, password });
   }
 
   async function joinRoom() {
     const code = $('#room-code')?.value.trim().toUpperCase() ?? '';
-    if (code.length !== 6) {
-      setConnectionStatus('초대 코드 6자리를 입력해 주세요.', true);
+    if (!code || !state.selectedLobby) {
+      setConnectionStatus('목록에서 입장할 대기실을 선택해 주세요.', true);
       return;
     }
-    await enterRoom('join-room', { ...getIdentity(), code });
+    const password = $('#join-room-password')?.value ?? '';
+    if (state.selectedLobby.locked && !password) {
+      setConnectionStatus('비밀번호를 입력해 주세요.', true);
+      $('#join-room-password')?.focus();
+      return;
+    }
+    await enterRoom('join-room', { ...getIdentity(), code, password });
   }
 
   function clearTyping() {
@@ -649,10 +826,15 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     if (bubble) bubble.hidden = true;
   }
 
+  function resetPendingTypingStart() {
+    state.pendingTypingStart = null;
+  }
+
   function returnToMain() {
     if (socket.connected) socket.emit('leave-room');
     state.roomEpoch += 1;
     state.activeSessionId = null;
+    resetPendingTypingStart();
     stopCountdownPresentation();
     clearTyping();
     state.room = null;
@@ -662,6 +844,8 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     $('#connection-overlay').hidden = true;
     documentRef.title = '타자 마법 결투';
     showScreen('landing');
+    clearLobbySelection();
+    void refreshLobbies();
   }
 
   function renderSpellSlots(self) {
@@ -702,7 +886,14 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     if (!bubble || bubble.hidden || !self) return;
     const centerX = (Number(self.x) || 0) + (Number(self.width) || 44) / 2;
     const topY = Number(self.y) || 0;
-    bubble.style.left = `${clamp((centerX / ARENA_WIDTH) * 100, 10, 90)}%`;
+    const shellWidth = Number(bubble.parentElement?.clientWidth) || ARENA_WIDTH;
+    const bubbleWidth = Number(bubble.offsetWidth) || Math.min(520, shellWidth * 0.86);
+    const horizontalInset = clamp(((bubbleWidth / 2 + 12) / shellWidth) * 100, 10, 48);
+    bubble.style.left = `${clamp(
+      (centerX / ARENA_WIDTH) * 100,
+      horizontalInset,
+      100 - horizontalInset,
+    )}%`;
     bubble.style.top = `${clamp((topY / ARENA_HEIGHT) * 100, 18, 78)}%`;
     bubble.style.bottom = 'auto';
     bubble.style.transform = 'translate(-50%, calc(-100% - 12px))';
@@ -751,6 +942,12 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     state.activeTyping = { ...typing };
     renderTyping();
 
+    const pendingStart = state.pendingTypingStart;
+    if (pendingStart?.cancelRequested && !pendingStart.cancelSent) {
+      pendingStart.cancelSent = true;
+      void cancelTypingById(typing.id);
+    }
+
     if (typing.reset) {
       const resetKey = `${typing.id}:${typing.seq}`;
       if (state.lastResetKey !== resetKey) {
@@ -796,6 +993,8 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
   }
 
   function showResult(snapshot) {
+    if (state.lastResultSessionId === snapshot?.sessionId && state.screen === 'result') return;
+    state.lastResultSessionId = snapshot?.sessionId ?? state.activeSessionId ?? 'finished';
     const winnerId = snapshot?.winnerId;
     const selfId = snapshot?.self?.id ?? socket.id;
     const won = winnerId && winnerId === selfId;
@@ -807,6 +1006,9 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
       : snapshot.endReason === 'disconnect'
         ? '상대의 연결이 끊어져 결투가 종료되었습니다.'
         : '마법 결투가 끝났습니다.';
+    $('#rematch-status').textContent = '5초 후 같은 대기실로 돌아갑니다. 주문과 로브는 그대로 유지됩니다.';
+    $('#return-lobby').disabled = true;
+    resetPendingTypingStart();
     clearTyping();
     documentRef.title = `${$('#result-title').textContent} · 타자 마법 결투`;
     showScreen('result');
@@ -842,37 +1044,59 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     if (snapshot.status === 'finished') showResult(snapshot);
   }
 
-  async function startCast(slot) {
-    if (state.screen !== 'game' || state.activeTyping || state.snapshot?.status !== 'playing') return;
-    const result = await emitAck('start-cast', { slot });
+  async function startTyping(event, payload = {}) {
+    if (state.screen !== 'game' || state.activeTyping || state.pendingTypingStart
+      || state.snapshot?.status !== 'playing') return;
+    const pendingStart = {
+      sessionId: state.activeSessionId,
+      cancelRequested: false,
+      cancelSent: false,
+    };
+    state.pendingTypingStart = pendingStart;
+    const result = await emitAck(event, payload);
+    if (state.pendingTypingStart !== pendingStart) return;
+    state.pendingTypingStart = null;
+    if (result.stale || state.screen !== 'game'
+      || pendingStart.sessionId !== state.activeSessionId) return;
     if (!result.ok) {
       showToast(result.error);
       return;
     }
     state.keys.clear();
-    if (result.typing) applyTypingState(result.typing);
+    if (!result.typing) return;
+    if (pendingStart.cancelRequested) {
+      if (!pendingStart.cancelSent) await cancelTypingById(result.typing.id);
+      return;
+    }
+    applyTypingState(result.typing);
+  }
+
+  async function startCast(slot) {
+    await startTyping('start-cast', { slot });
   }
 
   async function startMeditation() {
-    if (state.screen !== 'game' || state.activeTyping || state.snapshot?.status !== 'playing') return;
-    const result = await emitAck('start-meditation');
+    await startTyping('start-meditation');
+  }
+
+  async function cancelTypingById(typingId) {
+    const result = await emitAck('typing-cancel', { typingId });
     if (!result.ok) {
-      showToast(result.error);
-      return;
+      if (!result.stale) showToast(result.error);
+      return false;
     }
-    state.keys.clear();
-    if (result.typing) applyTypingState(result.typing);
+    if (isSameTypingSession(state.activeTyping, typingId)) clearTyping();
+    return true;
   }
 
   async function cancelActiveTyping() {
     if (!state.activeTyping) return;
     const capturedTypingId = state.activeTyping.id;
-    const result = await emitAck('typing-cancel', { typingId: capturedTypingId });
-    if (!result.ok) {
-      showToast(result.error);
-      return;
+    if (state.pendingTypingStart) {
+      state.pendingTypingStart.cancelRequested = true;
+      state.pendingTypingStart.cancelSent = true;
     }
-    clearTyping();
+    await cancelTypingById(capturedTypingId);
   }
 
   async function commitTypingText(text) {
@@ -938,6 +1162,8 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     event.preventDefault();
     void joinRoom();
   });
+  $('#refresh-lobbies').addEventListener('click', () => void refreshLobbies());
+  $('#cancel-lobby-selection').addEventListener('click', clearLobbySelection);
   $('#spell-editor-form').addEventListener('input', renderSpellPreview);
   $('#spell-editor-form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -982,17 +1208,10 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     if (!result.ok) showToast(result.error);
     else renderLobby(result.room);
   });
-  $('#copy-room-code').addEventListener('click', async () => {
-    const code = state.room?.code ?? '';
-    try {
-      if (!windowRef.navigator?.clipboard?.writeText) throw new Error('clipboard unavailable');
-      await windowRef.navigator.clipboard.writeText(code);
-      showToast('초대 코드를 복사했습니다.');
-    } catch {
-      showToast(`복사하지 못했습니다. 초대 코드: ${code}`);
-    }
-  });
   $('#leave-room').addEventListener('click', returnToMain);
+  $('#return-lobby').addEventListener('click', () => {
+    if (state.room?.phase !== 'playing' && state.room?.phase !== 'countdown') renderLobby(state.room);
+  });
   $('#return-main').addEventListener('click', returnToMain);
   $('#connection-return-main').addEventListener('click', returnToMain);
   $('#reduced-motion').addEventListener('change', (event) => {
@@ -1012,13 +1231,13 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
 
   windowRef.addEventListener('keydown', (event) => {
     if (state.screen !== 'game' || state.snapshot?.status !== 'playing') return;
-    if (state.activeTyping) {
-      if (event.code === 'Escape') {
-        event.preventDefault();
-        void cancelActiveTyping();
-      }
+    if (event.code === 'Escape' && (state.activeTyping || state.pendingTypingStart)) {
+      event.preventDefault();
+      if (state.pendingTypingStart) state.pendingTypingStart.cancelRequested = true;
+      if (state.activeTyping) void cancelActiveTyping();
       return;
     }
+    if (state.activeTyping || state.pendingTypingStart) return;
     if (Object.hasOwn(spellKeys, event.code)) {
       event.preventDefault();
       if (!event.repeat) void startCast(spellKeys[event.code]);
@@ -1045,11 +1264,13 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
   socket.on('connect', () => {
     setConnectionStatus('서버 연결 완료 · 마법 결투를 준비할 수 있습니다.');
     if (socket.recovered || state.screen === 'landing') $('#connection-overlay').hidden = true;
+    if (state.screen === 'landing') void refreshLobbies({ quiet: true });
   });
   socket.on('disconnect', () => {
     setConnectionStatus('서버 연결이 끊어졌습니다. 재연결 중…', true);
     state.roomEpoch += 1;
     state.activeSessionId = null;
+    resetPendingTypingStart();
     state.keys.clear();
     clearTyping();
     if (state.screen !== 'landing') $('#connection-overlay').hidden = false;
@@ -1058,6 +1279,31 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     if (!state.room || room?.code !== state.room.code) return;
     renderLobby(room);
   });
+  socket.on('lobby-list', ({ lobbies } = {}) => {
+    if (!Array.isArray(lobbies)) return;
+    state.lobbies = normalizeLobbyList(lobbies);
+    if (state.screen === 'landing') {
+      renderLobbyList();
+      setLobbyListStatus(
+        state.lobbies.length > 0
+          ? `${state.lobbies.length}개의 대기실이 기다리고 있습니다.`
+          : '현재 참가할 수 있는 대기실이 없습니다.',
+      );
+    }
+  });
+  const handleRematchReady = (payload) => {
+    const room = payload?.room ?? payload;
+    if (!state.room || room?.code !== state.room.code) return;
+    state.activeSessionId = null;
+    resetPendingTypingStart();
+    state.snapshot = null;
+    state.keys.clear();
+    clearTyping();
+    renderLobby(room);
+    showToast('같은 대기실로 돌아왔습니다. 준비하면 바로 재경기할 수 있습니다.');
+  };
+  socket.on('rematch-ready', handleRematchReady);
+  socket.on('returned-to-lobby', handleRematchReady);
   socket.on('countdown-started', (room) => {
     if (!state.room || room?.code !== state.room.code) return;
     renderLobby(room);
@@ -1067,6 +1313,7 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     stopCountdownPresentation();
     state.room = payload?.room ?? state.room;
     state.activeSessionId = payload?.snapshot?.sessionId ?? null;
+    resetPendingTypingStart();
     state.keys.clear();
     showScreen('game');
     if (payload?.snapshot) renderSnapshot(payload.snapshot);
@@ -1081,8 +1328,9 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
     if (!state.activeSessionId || typing?.sessionId !== state.activeSessionId) return;
     applyTypingState(typing);
   });
-  socket.on('typing-ended', ({ reason, sessionId } = {}) => {
+  socket.on('typing-ended', ({ reason, typingId, sessionId } = {}) => {
     if (!state.activeSessionId || sessionId !== state.activeSessionId) return;
+    if (typingId && state.activeTyping && !isSameTypingSession(state.activeTyping, typingId)) return;
     if (reason === 'interrupted') showToast('영창이 방해받아 중단되었습니다.');
     if (reason === 'mistake') showToast('명상 오타 · 5초 재정비');
     clearTyping();
@@ -1094,6 +1342,9 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
       socket.emit('input', currentInput());
     }
   }, 50);
+  windowRef.setInterval(() => {
+    if (state.screen === 'landing') void refreshLobbies({ quiet: true });
+  }, 4000);
 
   function frame() {
     if (state.screen === 'game') renderer.render(state.snapshot, socket.id);
@@ -1101,7 +1352,7 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
   }
 
   if (!socket.connected) {
-    setConnectionStatus('방을 만들거나 초대 코드로 온라인 결투에 입장하세요.');
+    setConnectionStatus('대기실을 만들거나 목록에서 온라인 결투에 입장하세요.');
   }
   loadSpellLibrary();
   renderSavedSpells();
@@ -1110,6 +1361,7 @@ export function bootTypingDuel(documentRef = document, windowRef = window) {
   if (savedName) $('#player-name').value = savedName;
   $('#reduced-motion').checked = state.reducedMotion;
   documentRef.body.classList.toggle('reduce-motion', state.reducedMotion);
+  void refreshLobbies();
   frame();
 
   return Object.freeze({ socket, renderer, state });

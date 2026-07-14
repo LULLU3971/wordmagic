@@ -8,7 +8,8 @@
 GitHub main push
   → Cloudflare Workers Builds
   → 정적 웹 파일 + Worker
-  → 방 코드별 SQLite Durable Object
+  → 대기실 목록용 LobbyDirectory Durable Object
+  → 경기별 DuelRoom Durable Object
   → 인터넷 WebSocket 1대1 대전
 ```
 
@@ -44,14 +45,18 @@ Root directory:  /
 
 Cloudflare가 빌드용 API 토큰을 자동 생성하므로 GitHub 저장소에 `CLOUDFLARE_API_TOKEN`이나 Account ID를 추가할 필요가 없다. 이후 `main`에 push할 때마다 자동으로 다시 배포된다.
 
+`wrangler.jsonc`에는 무료 플랜 배포에 사용하는 SQLite Durable Object 두 개가 등록되어 있다. `ROOMS`는 `DuelRoom`, `LOBBIES`는 `LobbyDirectory`에 연결되며, 마이그레이션 태그 `v1`과 `v2`가 두 클래스를 순서대로 생성한다.
+
 ## 3. 온라인 확인
 
 현재 배포 주소인 `https://typing-magic-duel.psh080618psh.workers.dev`를 연다.
 
-1. 첫 번째 기기에서 방을 만들고 6자리 코드를 확인한다.
-2. 다른 네트워크의 두 번째 기기에서 같은 주소를 열고 코드로 입장한다.
+1. 첫 번째 기기에서 이름과 대기실 제목을 입력해 대기실을 만든다. 필요하면 비밀번호를 설정한다.
+2. 다른 네트워크의 두 번째 기기에서 같은 주소를 열고 목록에서 해당 대기실을 선택한다. 잠긴 대기실이면 비밀번호를 입력한다.
 3. 양쪽에서 주문과 서로 다른 로브를 선택하고 준비한다.
-4. 3초 뒤 경기가 시작되고 양쪽 위치·체력·주문이 동기화되는지 확인한다.
+4. 3초 뒤 180초 경기가 시작되고 양쪽 위치·체력·주문이 동기화되는지 확인한다.
+5. 경기 종료 결과가 표시된 뒤 5초 후 같은 대기실로 돌아오는지, 장비를 다시 고르지 않고 준비해 재경기할 수 있는지 확인한다.
+6. 경기 중 주문이나 명상을 시작한 뒤 `Esc`를 눌러 영창이 취소되는지 확인한다.
 
 `/api/health`가 다음 형태로 응답하면 Worker가 정상 실행 중이다.
 

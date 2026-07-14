@@ -70,8 +70,107 @@ test('두 플레이어가 주문과 서로 다른 로브를 준비하면 3초 �
   assert.equal(countdown.durationMs, 30);
   assert.equal(hostGame.room.phase, 'playing');
   assert.equal(hostGame.snapshot.players.length, 2);
+  assert.equal(hostGame.snapshot.timeRemaining, 180);
   assert.equal(guestGame.snapshot.self.id, guest.id);
   assert.equal(runtime.sessions.size, 1);
+});
+
+test('HTTP와 Socket.IO 대기실 목록은 잠금 정보만 공개하고 비밀번호 입장을 검증한다', async (t) => {
+  const runtime = await startServer({ port: 0 });
+  const url = `http://127.0.0.1:${runtime.port}`;
+  const host = await connectClient(url);
+  const guest = await connectClient(url);
+  t.after(async () => {
+    host.disconnect();
+    guest.disconnect();
+    await runtime.close();
+  });
+
+  const created = await emitAck(host, 'create-lobby', {
+    name: '방장',
+    title: '비밀 마도회',
+    password: 'moonlight',
+  });
+  assert.equal(created.ok, true, created.error);
+  assert.equal(created.room.title, '비밀 마도회');
+  assert.equal(created.room.locked, true);
+  assert.equal(JSON.stringify(created.room).includes('moonlight'), false);
+
+  const response = await fetch(`${url}/api/lobbies`);
+  const directory = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(directory.ok, true);
+  assert.deepEqual(directory.lobbies.map(({ title, locked, players }) => ({
+    title, locked, players,
+  })), [{ title: '비밀 마도회', locked: true, players: 1 }]);
+  assert.equal('code' in directory.lobbies[0], false);
+  assert.equal('password' in directory.lobbies[0], false);
+
+  const listed = await emitAck(guest, 'list-lobbies');
+  assert.equal(listed.ok, true);
+  const wrong = await emitAck(guest, 'join-lobby', {
+    lobbyId: listed.lobbies[0].id,
+    name: '도전자',
+    password: 'sunlight',
+  });
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.error, /비밀번호|password/i);
+
+  const joined = await emitAck(guest, 'join-lobby', {
+    lobbyId: listed.lobbies[0].id,
+    name: '도전자',
+    password: 'moonlight',
+  });
+  assert.equal(joined.ok, true, joined.error);
+  assert.equal(joined.room.players.length, 2);
+});
+
+test('결투가 끝나면 장비를 유지한 같은 대기실로 돌아와 바로 재경기할 수 있다', async (t) => {
+  const runtime = await startServer({
+    port: 0,
+    tickRate: 60,
+    preparationCountdownMs: 5,
+    rematchReturnDelayMs: 20,
+  });
+  const url = `http://127.0.0.1:${runtime.port}`;
+  const host = await connectClient(url);
+  const guest = await connectClient(url);
+  t.after(async () => {
+    host.disconnect();
+    guest.disconnect();
+    await runtime.close();
+  });
+
+  const created = await emitAck(host, 'create-room', { name: '방장', title: '재경기 방' });
+  await emitAck(guest, 'join-room', { code: created.room.code, name: '도전자' });
+  const [firstRobe, secondRobe] = created.room.robeStock.map(({ id }) => id);
+  await prepare(host, firstRobe, [spell('불꽃', '불')]);
+  await prepare(guest, secondRobe, [spell('물결', '푸른 물결')]);
+  await emitAck(host, 'set-ready', { ready: true });
+  const firstStart = once(host, 'game-start');
+  await emitAck(guest, 'set-ready', { ready: true });
+  const [firstGame] = await firstStart;
+  const firstSession = runtime.sessions.get(created.room.code);
+  assert.equal(firstGame.snapshot.timeRemaining, 180);
+
+  const returned = once(host, 'rematch-ready');
+  firstSession.state.status = 'finished';
+  firstSession.state.winnerId = host.id;
+  firstSession.state.endReason = 'test';
+  const [lobby] = await returned;
+  assert.equal(lobby.phase, 'preparing');
+  assert.ok(lobby.players.every(({ ready }) => ready === false));
+  assert.equal(runtime.sessions.has(created.room.code), false);
+  const room = runtime.rooms.getRoom(created.room.code);
+  assert.equal(room.players.find(({ id }) => id === host.id).robeId, firstRobe);
+  assert.equal(room.players.find(({ id }) => id === guest.id).robeId, secondRobe);
+
+  await emitAck(host, 'set-ready', { ready: true });
+  const secondStart = once(host, 'game-start');
+  await emitAck(guest, 'set-ready', { ready: true });
+  const [secondGame] = await secondStart;
+  assert.notEqual(secondGame.snapshot.sessionId, firstGame.snapshot.sessionId);
+  assert.equal(secondGame.room.code, created.room.code);
 });
 
 test('동일 로브 동시 구매는 한 명만 성공하며 공개 로비에 예약자 ID를 노출하지 않는다', async (t) => {

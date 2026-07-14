@@ -9,9 +9,11 @@ import {
   ROBE_CATALOG,
   SAFE_SPELL_ID_PATTERN,
   SPELL_GRADES,
+  SPELL_PRESENTATION_POOLS,
   analyzeIncantation,
   applyRobeToPlayer,
   applyRobeToSpell,
+  deriveSpellPresentation,
   deriveSpellStats,
   getRobeById,
   normalizeSpellId,
@@ -95,6 +97,7 @@ test('클라이언트가 위조한 등급, 피해, 마나, 시각, 속도는 무
     manaCost: 0,
     visualScale: 99,
     projectileSpeed: 99999,
+    presentation: 'plain-client-circle',
   });
   const result = validateSpell(raw);
 
@@ -103,7 +106,39 @@ test('클라이언트가 위조한 등급, 피해, 마나, 시각, 속도는 무
   assert.notEqual(result.value.manaCost, raw.manaCost);
   assert.notEqual(result.value.visualScale, raw.visualScale);
   assert.notEqual(result.value.projectileSpeed, raw.projectileSpeed);
+  assert.notEqual(result.value.presentation, raw.presentation);
   assert.equal(result.value.grade, deriveSpellStats(result.value.incantation).grade);
+});
+
+test('spell presentation is deterministic, grade-aware, and covers major spectacle families', () => {
+  const presentations = new Set();
+  for (const grade of SPELL_GRADES) {
+    for (const element of ELEMENTS) {
+      const candidate = {
+        id: `${grade}-${element}`,
+        name: `${grade} ${element}`,
+        incantation: `${element} ${grade}`,
+        element,
+        grade,
+      };
+      const first = deriveSpellPresentation(candidate);
+      const second = deriveSpellPresentation({ ...candidate });
+      assert.equal(first, second);
+      assert.ok(SPELL_PRESENTATION_POOLS[grade][element].includes(first));
+      presentations.add(first);
+    }
+  }
+
+  assert.ok(presentations.size >= 18);
+  assert.equal(
+    deriveSpellPresentation({ id: 'ray', element: 'lightning', grade: 'advanced' }),
+    'sky-laser',
+  );
+  assert.equal(
+    deriveSpellPresentation({ id: 'spike', element: 'earth', grade: 'advanced' }),
+    'ground-spikes',
+  );
+  assert.equal(Object.isFrozen(SPELL_PRESENTATION_POOLS), true);
 });
 
 test('길이와 다양성은 등급을 올리고 의미 없는 반복은 크게 감점한다', () => {

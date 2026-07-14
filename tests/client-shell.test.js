@@ -4,14 +4,18 @@ import { readFile } from 'node:fs/promises';
 
 const publicFile = (name) => new URL(`../public/${name}`, import.meta.url);
 
-test('첫 화면은 방 생성과 입장 흐름을 유지한다', async () => {
+test('첫 화면은 이름·비밀번호가 있는 목록형 대기실 흐름을 제공한다', async () => {
   const html = await readFile(publicFile('index.html'), 'utf8');
 
   assert.match(html, /<title>타자 마법 결투<\/title>/);
   assert.match(html, /id="create-room-form"/);
   assert.match(html, /id="join-room-form"/);
   assert.match(html, /<label[^>]*for="player-name"/);
-  assert.match(html, /<label[^>]*for="room-code"/);
+  assert.match(html, /<label[^>]*for="lobby-title"/);
+  assert.match(html, /id="create-room-password"[^>]*type="password"/);
+  assert.match(html, /id="lobby-list"[^>]*aria-live="polite"/);
+  assert.match(html, /id="join-room-password"[^>]*type="password"/);
+  assert.doesNotMatch(html, /초대 코드/);
 });
 
 test('준비실에서 사용자 주문을 만들고 최대 다섯 개를 장착한다', async () => {
@@ -58,6 +62,9 @@ test('사이드뷰 경기 화면은 체력·마나·영창·명상 상태를 제
   assert.match(html, /id="incantation-bubble"/);
   assert.match(html, /id="meditation-status"/);
   assert.match(html, /id="reduced-motion"/);
+  assert.match(html, /<kbd>Esc<\/kbd> 영창 취소/);
+  assert.match(html, /id="round-timer"[^>]*>03:00/);
+  assert.match(html, /id="return-lobby"/);
 });
 
 test('이전 학생·선생님 역할 선택 UI는 제거한다', async () => {

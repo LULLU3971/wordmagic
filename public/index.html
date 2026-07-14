@@ -37,16 +37,48 @@
           </div>
 
           <div class="entry-actions">
-            <form id="create-room-form" class="entry-action">
-              <div><span class="step-number">01</span><h3>새 결투장 열기</h3><p>초대 코드를 만들고 상대를 기다립니다.</p></div>
-              <button class="button button--primary" type="submit">방 만들기</button>
-            </form>
-            <form id="join-room-form" class="entry-action">
-              <div class="field-group field-group--code">
-                <label for="room-code">초대 코드</label>
-                <input id="room-code" maxlength="6" autocomplete="off" placeholder="ARC123">
+            <form id="create-room-form" class="lobby-create-panel">
+              <div class="entry-section-heading">
+                <div><span class="step-number">01</span><h3>새 대기실 만들기</h3></div>
+                <p>이름을 정하고 필요하면 비밀번호를 걸 수 있습니다.</p>
               </div>
-              <button class="button button--ghost" type="submit">방 입장</button>
+              <div class="lobby-create-fields">
+                <div class="field-group">
+                  <label for="lobby-title">대기실 이름</label>
+                  <input id="lobby-title" maxlength="24" autocomplete="off" placeholder="예: 별빛 마도 결투장" required>
+                </div>
+                <div class="field-group">
+                  <label for="create-room-password">비밀번호 <span class="optional-label">선택</span></label>
+                  <input id="create-room-password" type="password" maxlength="32" autocomplete="new-password" placeholder="공개 대기실은 비워 두세요">
+                </div>
+              </div>
+              <button class="button button--primary" type="submit">대기실 열기</button>
+            </form>
+
+            <section class="lobby-browser" aria-labelledby="lobby-browser-title">
+              <div class="lobby-browser-heading">
+                <div><span class="step-number">02</span><h3 id="lobby-browser-title">대기실 목록</h3></div>
+                <button id="refresh-lobbies" class="button button--ghost button--compact" type="button">새로고침</button>
+              </div>
+              <p id="lobby-list-status" class="status-line" role="status">온라인 대기실을 불러오는 중…</p>
+              <div id="lobby-list" class="lobby-list" aria-live="polite"></div>
+            </section>
+
+            <form id="join-room-form" class="selected-lobby-panel" hidden>
+              <input id="room-code" type="hidden">
+              <div>
+                <span class="eyebrow">SELECTED LOBBY</span>
+                <strong id="selected-lobby-title">선택한 대기실</strong>
+                <small id="selected-lobby-meta"></small>
+              </div>
+              <div id="join-password-field" class="field-group" hidden>
+                <label for="join-room-password">대기실 비밀번호</label>
+                <input id="join-room-password" type="password" maxlength="32" autocomplete="current-password" placeholder="비밀번호 입력">
+              </div>
+              <div class="selected-lobby-actions">
+                <button id="cancel-lobby-selection" class="button button--ghost" type="button">취소</button>
+                <button class="button button--primary" type="submit">입장하기</button>
+              </div>
             </form>
           </div>
           <p id="connection-status" class="status-line" role="status">마력 회선을 연결하는 중…</p>
@@ -54,7 +86,7 @@
 
         <aside class="control-strip" aria-label="기본 조작">
           <span><kbd>A D</kbd> 이동</span><span><kbd>Space</kbd> 점프</span>
-          <span><kbd>Shift</kbd> 대시</span><span><kbd>1~5</kbd> 영창</span><span><kbd>R</kbd> 명상</span>
+          <span><kbd>Shift</kbd> 대시</span><span><kbd>1~5</kbd> 영창</span><span><kbd>Esc</kbd> 영창 취소</span><span><kbd>R</kbd> 명상</span>
         </aside>
       </section>
 
@@ -62,9 +94,9 @@
         <header class="lobby-header">
           <button id="leave-room" class="icon-button" type="button" aria-label="방 나가기">←</button>
           <div><p class="eyebrow">ARCANE ATELIER</p><h2>영창 공방</h2></div>
-          <div class="room-code-card">
-            <span>초대 코드</span><strong id="lobby-room-code">------</strong>
-            <button id="copy-room-code" type="button">복사</button>
+          <div class="room-code-card room-title-card">
+            <span>현재 대기실</span><strong id="lobby-room-title">대기실</strong>
+            <small id="lobby-lock-state">공개</small>
           </div>
         </header>
 
@@ -131,7 +163,7 @@
           <div id="game-countdown" class="game-countdown" aria-live="assertive" hidden>3</div>
 
           <div id="incantation-bubble" class="incantation-bubble" hidden>
-            <div class="incantation-meta"><span id="cast-spell-name">영창</span><b id="cast-grade">약</b></div>
+            <div class="incantation-meta"><span id="cast-spell-name">영창</span><b id="cast-grade">약</b><span class="cast-cancel-hint"><kbd>Esc</kbd> 취소</span></div>
             <p><span id="typed-text"></span><mark id="current-character"></mark><span id="remaining-text"></span></p>
           </div>
           <div id="opponent-cast" class="opponent-cast" hidden><span id="opponent-cast-label">상대 영창</span><i></i></div>
@@ -143,7 +175,7 @@
               <div class="meter-row"><span>마나</span><b id="mana-value">60 / 100</b></div>
               <div class="meter meter--mana"><i id="mana-bar"></i></div>
             </section>
-            <strong id="round-timer" class="round-timer">01:30</strong>
+            <strong id="round-timer" class="round-timer">03:00</strong>
             <section id="opponent-hud" class="fighter-hud fighter-hud--opponent">
               <div><span id="opponent-name">상대</span><strong id="opponent-health-value">100</strong></div>
               <div class="meter meter--health"><i id="opponent-health-bar"></i></div>
@@ -171,7 +203,11 @@
         <div class="glass-card result-card">
           <p class="eyebrow">DUEL COMPLETE</p><div id="result-emblem" class="result-emblem">✦</div>
           <h2 id="result-title">결투 종료</h2><p id="result-summary"></p>
-          <button id="return-main" class="button button--primary" type="button">메인으로 돌아가기</button>
+          <p id="rematch-status" class="rematch-status" aria-live="polite">잠시 후 같은 대기실로 돌아갑니다.</p>
+          <div class="result-actions">
+            <button id="return-lobby" class="button button--primary" type="button" disabled>대기실로 돌아가기</button>
+            <button id="return-main" class="button button--ghost" type="button">대기실 목록으로 나가기</button>
+          </div>
         </div>
       </section>
     </main>

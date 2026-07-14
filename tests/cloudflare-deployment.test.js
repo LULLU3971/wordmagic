@@ -74,11 +74,21 @@ test('Wrangler 설정은 무료 플랜용 Worker, 정적 자산, SQLite Durable 
   assert.ok(roomBinding, 'ROOMS Durable Object binding이 필요합니다.');
   assert.equal(roomBinding.class_name, 'DuelRoom');
 
+  const lobbyBinding = config.durable_objects?.bindings?.find(({ name }) => name === 'LOBBIES');
+  assert.ok(lobbyBinding, 'LOBBIES Durable Object binding이 필요합니다.');
+  assert.equal(lobbyBinding.class_name, 'LobbyDirectory');
+
   const sqliteMigration = config.migrations?.find(({ new_sqlite_classes: classes }) => (
     classes?.includes('DuelRoom')
   ));
   assert.ok(sqliteMigration, '무료 플랜은 DuelRoom을 new_sqlite_classes로 등록해야 합니다.');
   assert.equal(sqliteMigration.tag, 'v1');
+
+  const lobbyMigration = config.migrations?.find(({ new_sqlite_classes: classes }) => (
+    classes?.includes('LobbyDirectory')
+  ));
+  assert.ok(lobbyMigration, '무료 플랜은 LobbyDirectory를 SQLite Durable Object로 등록해야 합니다.');
+  assert.equal(lobbyMigration.tag, 'v2');
   assert.equal(
     config.migrations?.some(({ new_classes: classes }) => classes?.includes('DuelRoom')),
     false,
@@ -98,6 +108,7 @@ test('Cloudflare 진입점과 브라우저 원본 파일이 배포 구조에 존
   const packageJson = JSON.parse(packageSource);
 
   assert.match(workerSource, /export\s+class\s+DuelRoom\b/);
+  assert.match(workerSource, /export\s+class\s+LobbyDirectory\b/);
   assert.match(workerSource, /export\s+default\s+/);
   assert.equal(typeof packageJson.scripts?.['build:cloudflare'], 'string');
   assert.ok(packageJson.scripts['build:cloudflare'].trim());
@@ -105,4 +116,33 @@ test('Cloudflare 진입점과 브라우저 원본 파일이 배포 구조에 존
   for (const source of publicSources) {
     assert.ok(source.length > 0, '배포할 public 원본 파일이 비어 있으면 안 됩니다.');
   }
+});
+
+test('Cloudflare lobby API keeps passwords private and resets finished duels for rematches', async () => {
+  const workerSource = await readFile(projectFile('worker/index.js'), 'utf8');
+
+  assert.match(workerSource, /url\.pathname === '\/api\/lobbies'/);
+  assert.match(workerSource, /createLobbyPasswordVerifier/);
+  assert.match(workerSource, /verifyLobbyPasswordVerifier/);
+  assert.match(workerSource, /passwordVerifier/);
+  assert.match(workerSource, /\.map\(toPublicLobbyRecord\)/);
+  assert.match(workerSource, /RETURN_TO_LOBBY_DELAY_MS/);
+  assert.match(workerSource, /const RETURN_TO_LOBBY_DELAY_MS = 5000/);
+  assert.match(workerSource, /returnRoomToLobby\(\)/);
+  assert.match(workerSource, /'rematch-ready'/);
+  assert.match(workerSource, /roundSeconds:\s*ROUND_SECONDS/);
+  assert.match(workerSource, /const ROUND_SECONDS = 180/);
+  assert.match(workerSource, /typingId:\s*typing\.typingId/);
+
+  const clientRoomSource = workerSource.slice(
+    workerSource.indexOf('clientRoom(viewerId'),
+    workerSource.indexOf('clientSnapshot(viewerId'),
+  );
+  assert.doesNotMatch(clientRoomSource, /passwordVerifier|passwordHash|passwordSalt/);
+
+  const initializeRoomSource = workerSource.slice(
+    workerSource.indexOf('async initializeRoom(payload)'),
+    workerSource.indexOf('async reserveJoin(payload)'),
+  );
+  assert.doesNotMatch(initializeRoomSource, /passwordHash|passwordSalt|lobbyPasswordDigest/);
 });

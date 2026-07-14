@@ -103,7 +103,7 @@ async function openCreatedRoom(client) {
   const socket = FakeWebSocket.instances.at(-1);
   assert.ok(socket);
   socket.open();
-  await nextTurn();
+  for (let attempt = 0; attempt < 20 && reply === undefined; attempt += 1) await nextTurn();
   assert.equal(reply?.ok, true);
   return socket;
 }
@@ -158,7 +158,7 @@ test('create-room uses HTTP bootstrap, then exposes the Socket.IO-compatible ide
   await nextTurn();
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://duel.example/api/rooms');
+  assert.equal(calls[0].url, 'https://duel.example/api/lobbies');
   assert.equal(calls[0].options.method, 'POST');
   assert.deepEqual(JSON.parse(calls[0].options.body), { name: '진홍' });
   const socket = FakeWebSocket.instances[0];
@@ -193,7 +193,7 @@ test('join-room normalizes the code and falls back to the standard Cloudflare We
   client.emit('join-room', { code: ' zxcv12 ', name: '손님' }, () => {});
   await nextTurn();
 
-  assert.equal(requestedUrl, 'https://duel.example/api/rooms/ZXCV12/join');
+  assert.equal(requestedUrl, 'https://duel.example/api/lobbies/ZXCV12/join');
   assert.equal(
     new URL(FakeWebSocket.instances[0].url).pathname,
     '/api/rooms/ZXCV12/websocket',
@@ -379,7 +379,7 @@ test('leave-room closes the room socket without reconnecting and a new room can 
   await nextTurn();
   const second = FakeWebSocket.instances[1];
   second.open();
-  await nextTurn();
+  for (let attempt = 0; attempt < 20 && secondReply === undefined; attempt += 1) await nextTurn();
 
   assert.equal(secondReply.ok, true);
   assert.equal(secondReply.room.code, 'ROOM02');

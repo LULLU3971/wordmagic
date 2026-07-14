@@ -12,6 +12,7 @@ test('Cloudflare asset build includes browser files and shared browser modules',
     access(path.join(output, 'main.js')),
     access(path.join(output, 'shared', 'spell-system.js')),
     access(path.join(output, 'shared', 'arena-data.js')),
+    access(path.join(output, 'assets', 'arcane-arena.jpg')),
     access(path.join(output, '_headers')),
   ]);
 
