@@ -5,12 +5,12 @@
 ## 가장 먼저 알아야 할 상태
 
 - 현재 제품은 **1대1 사이드뷰 타자 마법 결투**다. 방 코드, 참가자 목록, 전원 준비와 3초 카운트다운을 사용한다.
-- 현재 Git 기준점은 `9c63ee4 feat: rebuild game as typing magic duel`, 현재 브랜치는 `master`다.
+- 현재 Git 배포 브랜치는 `main`이다.
 - 새 결투 변경은 커밋됐고, 현재 작업 트리에는 BAT 실행기 수정과 Cloudflare 무료 플랜 온라인 배포 구현이 있다.
 - BAT를 다시 실행해 3000번 포트가 이미 사용 중이면 기존 게임을 열고, 다른 프로그램이 사용 중이면 빈 포트로 자동 전환한다.
 - `게임 실행.bat`, `scripts/launch-game.js`, `tests/windows-launcher.test.js`는 명령 입력 없이 게임을 여는 실행 경로이므로 보존한다.
 - 온라인은 `worker/index.js`의 Worker + SQLite Durable Object + 네이티브 WebSocket으로 실행되며, GitHub 저장소를 Cloudflare Workers Builds에 연결해 배포한다.
-- 현재 Git 원격 저장소가 없으므로 실제 GitHub push 전에는 `origin` URL 연결이 필요하다.
+- Git 원격 저장소는 `https://github.com/LULLU3971/wordmagic.git`이며 Cloudflare에서도 이 저장소의 `main`을 연결한다.
 - 타자 마법 결투 Gate 2는 승인·커밋까지 완료됐다. 현재 BAT 호환성 수정은 아직 커밋하지 않았다.
 - 초기 GDD에는 2선승제가 적혀 있지만 실제 서버는 90초 단판이다. 문서나 UI에서 구현된 것처럼 표현하지 않는다.
 
